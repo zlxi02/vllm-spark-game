@@ -22,6 +22,7 @@ from textual.widget import Widget
 from textual.widgets import Label, ProgressBar, Sparkline, Static
 
 from ..stats import GpuPoller, GpuSnapshot, VllmPoller, VllmSnapshot, fmt_duration
+from .block_grid import BlockGrid
 
 
 class StatsPanel(Widget):
@@ -97,6 +98,12 @@ class StatsPanel(Widget):
         yield Static("status: ?", id="vllm-status", classes="stat-line")
         yield Static("KV cache 0%", id="kv-cache", classes="stat-line")
         yield ProgressBar(total=100, show_eta=False, show_percentage=False, id="kv-cache-bar")
+        yield Static(
+            "PagedAttention blocks  0 / 0",
+            id="kv-blocks-caption",
+            classes="stat-line",
+        )
+        yield BlockGrid(id="kv-blocks-grid")
         yield Static("requests run=0 wait=0   completed=0", id="vllm-reqs", classes="stat-line")
         yield Static("gen 0.0 tok/s   prompt 0.0 tok/s", id="vllm-tps", classes="stat-line")
         yield Sparkline([0] * self.HISTORY_LEN, id="tps-spark")
@@ -166,6 +173,24 @@ class StatsPanel(Widget):
 
         self.query_one("#kv-cache", Static).update(f"KV cache  [b]{kv_disp:5.1f}%[/b]")
         self.query_one("#kv-cache-bar", ProgressBar).update(progress=kv_disp)
+
+        # PagedAttention block grid: derived from kv_cache_pct × num_gpu_blocks.
+        # Latch the used-blocks count alongside the % so the grid stays lit
+        # for the same afterglow window as the percentage display.
+        used_disp = (
+            round((kv_disp / 100.0) * vllm.kv_total_blocks)
+            if vllm.kv_total_blocks > 0 else 0
+        )
+        self.query_one("#kv-blocks-grid", BlockGrid).update_state(
+            total=vllm.kv_total_blocks,
+            used=used_disp,
+        )
+        self.query_one("#kv-blocks-caption", Static).update(
+            f"PagedAttention blocks  [b]{used_disp}[/b] / "
+            f"[b]{vllm.kv_total_blocks}[/b]"
+            + (f"  [dim](page size {vllm.kv_block_size:,})[/dim]"
+               if vllm.kv_block_size else "")
+        )
         self.query_one("#vllm-reqs", Static).update(
             f"requests  run=[b]{run_disp}[/b]  "
             f"wait=[b]{vllm.waiting_requests}[/b]  "

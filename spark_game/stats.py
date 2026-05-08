@@ -41,6 +41,14 @@ class GpuSnapshot:
 class VllmSnapshot:
     healthy: bool = False
     kv_cache_pct: float = 0.0
+    # PagedAttention block accounting. `kv_total_blocks` is the size of the
+    # KV-cache pool vLLM allocates at startup; `kv_used_blocks` is derived
+    # from the percentage and shown as a per-block grid. `kv_block_size`
+    # is bytes-per-element-per-block (vLLM's internal unit) — surfaced for
+    # the panel's caption only.
+    kv_total_blocks: int = 0
+    kv_used_blocks: int = 0
+    kv_block_size: int = 0
     running_requests: int = 0
     waiting_requests: int = 0
     prompt_tokens_total: float = 0.0
@@ -143,6 +151,9 @@ class VllmPoller:
         self._prev_prompt: float = 0.0
         self._prev_gen: float = 0.0
         self._prev_at: float = 0.0
+        # cache_config_info is static across the run; cache it once we read it.
+        self._kv_total_blocks: int = 0
+        self._kv_block_size: int = 0
 
     async def snapshot(self) -> VllmSnapshot:
         now = time.perf_counter()
@@ -196,8 +207,29 @@ class VllmPoller:
                         if sample.name.endswith("_total"):
                             prefix_hits = float(sample.value)
                             break
+                elif name == "vllm:cache_config_info" and self._kv_total_blocks == 0:
+                    # Static; data lives in labels (sample value is constant 1.0).
+                    for sample in fam.samples:
+                        ngb = sample.labels.get("num_gpu_blocks", "")
+                        bs = sample.labels.get("block_size", "")
+                        try:
+                            if ngb and ngb != "None":
+                                self._kv_total_blocks = int(ngb)
+                            if bs and bs != "None":
+                                self._kv_block_size = int(bs)
+                        except ValueError:
+                            pass
+                        break
         except Exception:
             return VllmSnapshot(healthy=True, last_polled_at=time.time())
+
+        # Derived: per-block grid state.
+        snap.kv_total_blocks = self._kv_total_blocks
+        snap.kv_block_size = self._kv_block_size
+        if snap.kv_total_blocks > 0:
+            snap.kv_used_blocks = round(
+                (snap.kv_cache_pct / 100.0) * snap.kv_total_blocks
+            )
 
         if prefix_queries > 0:
             snap.prefix_cache_hit_pct = (prefix_hits / prefix_queries) * 100.0
