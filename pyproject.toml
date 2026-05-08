@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "spark-game"
+version = "0.1.0"
+description = "20 Questions on DGX Spark with live vLLM telemetry"
+requires-python = ">=3.10"
+dependencies = [
+  "textual>=0.80",
+  "openai>=1.40",
+  "pynvml>=12.0",
+  "httpx>=0.27",
+  "prometheus-client>=0.20",
+  "psutil>=5.9",
+]
+
+[project.scripts]
+spark-game = "spark_game.app:main"
+spark-stats = "spark_game.stats_app:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["spark_game*"]

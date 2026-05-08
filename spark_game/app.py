@@ -1,0 +1,274 @@
+"""Entry point: Textual App for the 20 Questions game.
+
+Layout: full-width chat panel.  Live vLLM telemetry runs as a separate
+process — see `spark_game/stats_app.py`.  Run them in two terminal panes
+side-by-side.
+
+Key bindings:
+    Ctrl-N    → start a new game
+    Ctrl-Q    → quit
+    /giveup   → typed in the input field — forfeit the game
+"""
+
+from __future__ import annotations
+
+import asyncio
+import random
+from typing import Optional
+
+from textual.app import App, ComposeResult
+from textual.binding import Binding
+from textual.widgets import Footer, Header, Input
+
+from .game import (
+    GameState, MAX_QUESTIONS, State, give_up, record_judge_turn, reset, reward_tier,
+)
+from .llm import LLM
+from .prompts import CATEGORIES, pick_animal, pick_food, pick_tech_company
+from .widgets.chat_panel import ChatPanel
+
+
+class SparkGameApp(App):
+    """20 Questions on the DGX Spark."""
+
+    CSS = """
+    Screen {
+        background: $background;
+    }
+    Header {
+        height: 1;
+        background: $primary;
+        color: $text;
+    }
+    ChatPanel {
+        width: 100%;
+    }
+    """
+
+    BINDINGS = [
+        Binding("ctrl+n", "new_game", "New game", show=True),
+        Binding("ctrl+q", "quit", "Quit", show=True),
+    ]
+
+    TITLE = "Welcome to 20 Questions with vLLM"
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._llm = LLM()
+        self._game: GameState = reset()
+        self._busy: bool = False  # locks input while LLM call in flight
+
+    def compose(self) -> ComposeResult:
+        yield Header(show_clock=True)
+        yield ChatPanel(id="chat")
+        yield Footer()
+
+    async def on_mount(self) -> None:
+        # Pre-warm vLLM in the background so the first user request isn't cold.
+        asyncio.create_task(self._llm.warmup())
+        chat = self.query_one(ChatPanel)
+        chat.show_intro()
+
+    # ── Bindings ───────────────────────────────────────────────────────────
+
+    async def action_new_game(self) -> None:
+        self._game = reset()
+        chat = self.query_one(ChatPanel)
+        chat.hide_reward_banner()
+        chat.show_intro()
+
+    async def action_quit(self) -> None:
+        await self._teardown()
+        self.exit()
+
+    # ── Input handler — drives the state machine ───────────────────────────
+
+    async def on_input_submitted(self, event: Input.Submitted) -> None:
+        if self._busy:
+            return
+        text = (event.value or "").strip()
+        # Always clear the input field after submit, regardless of outcome.
+        event.input.value = ""
+        if not text:
+            return
+
+        chat = self.query_one(ChatPanel)
+        g = self._game
+
+        # Slash commands work in any active state.
+        if text.lower() in ("/giveup", "/forfeit", "/quit-game"):
+            await self._handle_giveup()
+            return
+
+        # Phase 1: pick category by number
+        if g.state == State.INTRO:
+            await self._handle_category_pick(text)
+            return
+
+        # Phase 2: gameplay (questions / guesses)
+        if g.state == State.ASK_QUESTIONS:
+            await self._handle_question(text)
+            return
+
+        # Otherwise: ignore (we should have disabled input)
+
+    # ── Helpers ────────────────────────────────────────────────────────────
+
+    async def _handle_category_pick(self, text: str) -> None:
+        chat = self.query_one(ChatPanel)
+        try:
+            n = int(text)
+            if not 1 <= n <= len(CATEGORIES):
+                raise ValueError
+        except ValueError:
+            chat.add_user_message(text)
+            chat.complete_streaming_response(
+                f"Please enter a number 1–{len(CATEGORIES)}."
+            )
+            return
+
+        category, hint = CATEGORIES[n - 1]
+        self._game.category = category
+        self._game.state = State.COMMIT_TARGET
+
+        chat.add_user_message(f"{n} ({category})")
+        chat.show_committing(category)
+        self._busy = True
+
+        try:
+            # All targets come from curated lists so the judge has reliable
+            # facts to answer from (and Inferact.ai gets a 5% home-team bias).
+            if category == "Tech Company":
+                target = pick_tech_company()
+            elif category == "Animal":
+                target = pick_animal()
+            elif category == "Food":
+                target = pick_food()
+            else:
+                target = await self._llm.pick_target(category, hint)
+            if not target:
+                chat.complete_streaming_response(
+                    "[red]Couldn't pick a target. Try again with Ctrl-N.[/red]"
+                )
+                self._busy = False
+                return
+            self._game.target = target
+            self._game.state = State.ASK_QUESTIONS
+            chat.show_target_committed(category)
+        except Exception as e:
+            chat.complete_streaming_response(f"[red]Error from model: {e}[/red]")
+        finally:
+            self._busy = False
+
+    async def _handle_giveup(self) -> None:
+        chat = self.query_one(ChatPanel)
+        g = self._game
+        if g.state not in (State.ASK_QUESTIONS, State.COMMIT_TARGET):
+            chat.complete_streaming_response(
+                "Nothing to give up on yet — pick a category first."
+            )
+            return
+        chat.add_user_message("/giveup")
+        give_up(g)
+        chat.show_lose(g, reward_tier(g))
+
+    async def _handle_question(self, text: str) -> None:
+        chat = self.query_one(ChatPanel)
+        g = self._game
+        chat.add_user_message(text)
+        self._busy = True
+
+        try:
+            buf = ""
+            async for chunk in self._llm.judge(g.target, text, g.category):
+                buf += chunk
+            full = buf.strip() or "I don't know"
+            full = self._sanitize_judge_reply(full)
+            chat.complete_streaming_response(full)
+            # Non-yes/no instructional response: don't count as a turn so
+            # the player isn't penalized for asking the wrong format.
+            if full != self.NON_YESNO_REPLY:
+                record_judge_turn(g, text, full)
+            chat.update_footer(g)
+        except Exception as e:
+            chat.complete_streaming_response(f"[red]Model error: {e}[/red]")
+            return
+        finally:
+            self._busy = False
+
+        if g.state == State.WIN:
+            chat.show_win(g, reward_tier(g))
+        elif g.state == State.LOSE:
+            chat.show_lose(g, reward_tier(g))
+
+    NON_YESNO_REPLY = "I can only answer yes or no questions."
+
+    @classmethod
+    def _sanitize_judge_reply(cls, text: str) -> str:
+        """Coerce model output into a clean canonical answer.
+
+        Allowed shapes:
+          Yes / No                                 (bare, mandatory)
+          Sometimes [— <reason>]                   (optional reason)
+          I don't know [— <reason>]                (optional reason)
+          I can only answer yes or no questions.   (canned)
+          Guess: yes / Guess: no
+        """
+        s = text.strip()
+        low = s.lower()
+
+        if low.startswith("guess:"):
+            yes = " yes" in (" " + low) and "no" not in low.split(":", 1)[1].split()[:1] \
+                if False else "yes" in low and not low.endswith("no")
+            # robust: check for the literal word right after "guess:"
+            tail = low.split(":", 1)[1].strip()
+            yes = tail.startswith("yes")
+            return f"Guess: {'yes' if yes else 'no'}"
+
+        # Non-yes/no signal — match permissively
+        if any(p in low for p in (
+            "i can only answer yes or no",
+            "only answer yes/no",
+            "not a yes/no",
+            "not a yes or no",
+            "open-ended",
+        )):
+            return cls.NON_YESNO_REPLY
+
+        # Bare Yes/No should be returned as-is, no reason allowed
+        if low.startswith("yes"):
+            return "Yes"
+        if low.startswith("no"):
+            return "No"
+
+        # Sometimes / I don't know — preserve a brief reason if present
+        for prefix, canon in (
+            ("sometimes", "Sometimes"),
+            ("i don't know", "I don't know"),
+            ("i don’t know", "I don't know"),     # curly apostrophe
+            ("i dont know", "I don't know"),
+        ):
+            if low.startswith(prefix):
+                rest = s[len(prefix):].lstrip(" ,.:—-")
+                # Keep the first sentence only, trim length.
+                if rest:
+                    rest = rest.split(". ")[0].strip().rstrip(".")
+                    if len(rest) > 140:
+                        rest = rest[:140].rsplit(" ", 1)[0] + "…"
+                    return f"{canon} — {rest}" if rest else canon
+                return canon
+
+        # Fallback — couldn't classify; return original text trimmed
+        return s.rstrip(". ") or "I don't know"
+
+    async def _teardown(self) -> None:
+        # No telemetry pollers here — those live in stats_app.
+        pass
+
+
+def main() -> None:
+    SparkGameApp().run()
+
+
+if __name__ == "__main__":
+    main()
