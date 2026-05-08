@@ -62,13 +62,22 @@ class StatsPanel(Widget):
     }
     """
 
-    INTERVAL_SEC = 1.0
-    HISTORY_LEN = 60
+    # Tick rate. 4 Hz catches the prefill spike that 1 Hz misses entirely.
+    INTERVAL_SEC = 0.25
+    # 60 seconds of sparkline history at the current tick rate.
+    HISTORY_LEN = int(60.0 / INTERVAL_SEC)
     # How long to keep vLLM-engine activity values "lit up" after the
     # spike subsides, so a fast inference burst doesn't snap back to 0
-    # before viewers can see it.  At INTERVAL_SEC = 1.0, a value of 3
-    # means we display the rolling max of the last 3 ticks.
-    LATCH_TICKS = 3
+    # before viewers can see it.  Specified in seconds; converted to ticks
+    # so it stays the same wall-clock duration if INTERVAL_SEC changes.
+    LATCH_HOLD_SEC = 3.0
+    LATCH_TICKS = max(1, int(LATCH_HOLD_SEC / INTERVAL_SEC))
+    # Block-grid decay: the grid bypasses the simple max-latch and instead
+    # snaps up on rise, then drains exponentially with a 15%/sec rate plus
+    # a small floor.  Gives an attack-release "thump" per request that
+    # spectators can actually see.
+    GRID_DRAIN_PER_SEC = 0.15
+    GRID_DRAIN_FLOOR = 0.5  # blocks/tick at minimum, so small spikes still fade
 
     def __init__(
         self,
@@ -88,6 +97,9 @@ class StatsPanel(Widget):
         self._gen_tps_latch: list[float] = []
         self._prompt_tps_latch: list[float] = []
         self._running_latch: list[int] = []
+        # Block-grid display state: snap up on rise, slow exponential drain
+        # on fall.  Independent from the latch; raw kv_cache_pct drives it.
+        self._grid_used_displayed: float = 0.0
 
     def compose(self) -> ComposeResult:
         yield Label("[ vLLM Live Telemetry ]", classes="heading")
@@ -174,13 +186,22 @@ class StatsPanel(Widget):
         self.query_one("#kv-cache", Static).update(f"KV cache  [b]{kv_disp:5.1f}%[/b]")
         self.query_one("#kv-cache-bar", ProgressBar).update(progress=kv_disp)
 
-        # PagedAttention block grid: derived from kv_cache_pct × num_gpu_blocks.
-        # Latch the used-blocks count alongside the % so the grid stays lit
-        # for the same afterglow window as the percentage display.
-        used_disp = (
-            round((kv_disp / 100.0) * vllm.kv_total_blocks)
+        # PagedAttention block grid: bypass the latch so we see the *raw*
+        # peak when prefill happens, then drain with attack-release.
+        raw_used = (
+            round((vllm.kv_cache_pct / 100.0) * vllm.kv_total_blocks)
             if vllm.kv_total_blocks > 0 else 0
         )
+        prev = self._grid_used_displayed
+        if raw_used > prev:
+            self._grid_used_displayed = float(raw_used)  # snap up
+        else:
+            drain = max(
+                self.GRID_DRAIN_FLOOR,
+                prev * self.GRID_DRAIN_PER_SEC * self.INTERVAL_SEC,
+            )
+            self._grid_used_displayed = max(float(raw_used), prev - drain)
+        used_disp = int(round(self._grid_used_displayed))
         self.query_one("#kv-blocks-grid", BlockGrid).update_state(
             total=vllm.kv_total_blocks,
             used=used_disp,
