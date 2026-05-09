@@ -6,6 +6,7 @@ calls are sub-ms; /metrics is a localhost HTTP request via httpx.
 
 from __future__ import annotations
 
+import math
 import time
 from dataclasses import dataclass, field
 
@@ -41,14 +42,20 @@ class GpuSnapshot:
 class VllmSnapshot:
     healthy: bool = False
     kv_cache_pct: float = 0.0
-    # PagedAttention block accounting. `kv_total_blocks` is the size of the
-    # KV-cache pool vLLM allocates at startup; `kv_used_blocks` is derived
-    # from the percentage and shown as a per-block grid. `kv_block_size`
-    # is bytes-per-element-per-block (vLLM's internal unit) — surfaced for
-    # the panel's caption only.
+    # PagedAttention block accounting.
+    #
+    # `kv_total_blocks` and `kv_block_size` come straight from
+    # `vllm:cache_config_info`.  `kv_used_blocks` is derived from
+    # `kv_cache_usage_perc` × total — but for hybrid Mamba/attention
+    # models like Nemotron-Super, that metric is effectively flat per
+    # request (vLLM's attention layers don't grow their block holdings
+    # during decode).  So we *also* compute an estimated live block
+    # count from the per-token counters; that's what the grid renders.
     kv_total_blocks: int = 0
-    kv_used_blocks: int = 0
+    kv_used_blocks: int = 0          # raw — what vLLM literally reports
     kv_block_size: int = 0
+    in_flight_tokens: int = 0        # tokens added since the last idle window
+    estimated_kv_blocks: int = 0     # ceil(in_flight_tokens / TOKENS_PER_BLOCK)
     running_requests: int = 0
     waiting_requests: int = 0
     prompt_tokens_total: float = 0.0
@@ -145,6 +152,14 @@ class GpuPoller:
 class VllmPoller:
     """Polls vLLM Prometheus /metrics. Computes throughput as deltas."""
 
+    # vLLM's `kv_cache_usage_perc` is flat-per-request for hybrid
+    # Mamba/attention models, so the block grid uses an estimate from
+    # live token counts instead.  We assume the operator's vLLM was
+    # launched with --max-model-len matching MAX_MODEL_LEN below; for
+    # our Nemotron-Super setup this gives ~33 tokens per visualized
+    # block (32768 / 994 GPU blocks).
+    MAX_MODEL_LEN: int = 32768
+
     def __init__(self, base_url: str = "http://localhost:8000") -> None:
         self._url = f"{base_url.rstrip('/')}/metrics"
         self._client = httpx.AsyncClient(timeout=2.0)
@@ -154,6 +169,13 @@ class VllmPoller:
         # cache_config_info is static across the run; cache it once we read it.
         self._kv_total_blocks: int = 0
         self._kv_block_size: int = 0
+        # Idle-baseline for the "in-flight tokens" estimate.  When no
+        # request is running, we keep these in sync with the cumulative
+        # token counters; while a request is running, we measure deltas
+        # against the last idle reading.
+        self._idle_baseline_prompt: float = 0.0
+        self._idle_baseline_gen: float = 0.0
+        self._idle_baseline_seen: bool = False
 
     async def snapshot(self) -> VllmSnapshot:
         now = time.perf_counter()
@@ -230,6 +252,31 @@ class VllmPoller:
             snap.kv_used_blocks = round(
                 (snap.kv_cache_pct / 100.0) * snap.kv_total_blocks
             )
+
+        # Estimated live block count, derived from per-token counters
+        # rather than vLLM's kv_cache_usage_perc (which doesn't track
+        # decode growth on hybrid Mamba/attention models).  When no
+        # request is active, the baseline rolls forward to the current
+        # cumulative totals; during a request, in-flight tokens are
+        # (current_total - baseline_at_idle).
+        if snap.running_requests <= 0:
+            self._idle_baseline_prompt = snap.prompt_tokens_total
+            self._idle_baseline_gen = snap.generation_tokens_total
+            self._idle_baseline_seen = True
+            snap.in_flight_tokens = 0
+        elif self._idle_baseline_seen:
+            in_flight = (
+                (snap.prompt_tokens_total - self._idle_baseline_prompt)
+                + (snap.generation_tokens_total - self._idle_baseline_gen)
+            )
+            snap.in_flight_tokens = max(0, int(round(in_flight)))
+        # else: started while a request was already running — leave at 0.
+        if snap.kv_total_blocks > 0 and self.MAX_MODEL_LEN > 0:
+            tokens_per_block = max(
+                1, math.ceil(self.MAX_MODEL_LEN / snap.kv_total_blocks)
+            )
+            est = math.ceil(snap.in_flight_tokens / tokens_per_block)
+            snap.estimated_kv_blocks = min(est, snap.kv_total_blocks)
 
         if prefix_queries > 0:
             snap.prefix_cache_hit_pct = (prefix_hits / prefix_queries) * 100.0

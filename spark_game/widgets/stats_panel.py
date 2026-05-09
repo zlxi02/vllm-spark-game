@@ -186,21 +186,24 @@ class StatsPanel(Widget):
         self.query_one("#kv-cache", Static).update(f"KV cache  [b]{kv_disp:5.1f}%[/b]")
         self.query_one("#kv-cache-bar", ProgressBar).update(progress=kv_disp)
 
-        # PagedAttention block grid: bypass the latch so we see the *raw*
-        # peak when prefill happens, then drain with attack-release.
-        raw_used = (
-            round((vllm.kv_cache_pct / 100.0) * vllm.kv_total_blocks)
-            if vllm.kv_total_blocks > 0 else 0
-        )
+        # PagedAttention block grid.
+        #
+        # vLLM's `kv_cache_usage_perc` is flat-per-request on hybrid
+        # Mamba/attention models (Nemotron-Super), so we drive the grid
+        # from a token-count-based estimate computed in stats.py
+        # instead.  Same attack-release behavior: snap up immediately
+        # on rise, drain at GRID_DRAIN_PER_SEC of remaining per second
+        # with a floor.
+        target_blocks = vllm.estimated_kv_blocks
         prev = self._grid_used_displayed
-        if raw_used > prev:
-            self._grid_used_displayed = float(raw_used)  # snap up
+        if target_blocks > prev:
+            self._grid_used_displayed = float(target_blocks)  # snap up
         else:
             drain = max(
                 self.GRID_DRAIN_FLOOR,
                 prev * self.GRID_DRAIN_PER_SEC * self.INTERVAL_SEC,
             )
-            self._grid_used_displayed = max(float(raw_used), prev - drain)
+            self._grid_used_displayed = max(float(target_blocks), prev - drain)
         used_disp = int(round(self._grid_used_displayed))
         self.query_one("#kv-blocks-grid", BlockGrid).update_state(
             total=vllm.kv_total_blocks,
@@ -208,9 +211,9 @@ class StatsPanel(Widget):
         )
         self.query_one("#kv-blocks-caption", Static).update(
             f"PagedAttention blocks  [b]{used_disp}[/b] / "
-            f"[b]{vllm.kv_total_blocks}[/b]"
-            + (f"  [dim](page size {vllm.kv_block_size:,})[/dim]"
-               if vllm.kv_block_size else "")
+            f"[b]{vllm.kv_total_blocks}[/b]  "
+            f"[dim](est. from {vllm.in_flight_tokens:,} live tokens · "
+            f"~33 tok/block)[/dim]"
         )
         self.query_one("#vllm-reqs", Static).update(
             f"requests  run=[b]{run_disp}[/b]  "
