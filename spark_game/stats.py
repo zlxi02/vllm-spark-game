@@ -160,6 +160,13 @@ class VllmPoller:
     # block (32768 / 994 GPU blocks).
     MAX_MODEL_LEN: int = 32768
 
+    # Hold the in-flight estimate for this many seconds after the last
+    # observed activity, then snap to 0.  This both (a) lets the eye
+    # register the peak, and (b) catches requests that fire and
+    # complete entirely between two of our polls — those still bump
+    # the cumulative token counters so we know they happened.
+    HOLD_AFTER_REQUEST_SEC: float = 2.0
+
     def __init__(self, base_url: str = "http://localhost:8000") -> None:
         self._url = f"{base_url.rstrip('/')}/metrics"
         self._client = httpx.AsyncClient(timeout=2.0)
@@ -169,13 +176,18 @@ class VllmPoller:
         # cache_config_info is static across the run; cache it once we read it.
         self._kv_total_blocks: int = 0
         self._kv_block_size: int = 0
-        # Idle-baseline for the "in-flight tokens" estimate.  When no
-        # request is running, we keep these in sync with the cumulative
-        # token counters; while a request is running, we measure deltas
-        # against the last idle reading.
+        # Idle-baseline for the "in-flight tokens" estimate.  While
+        # outside a request's hold window, we keep these in sync with
+        # the cumulative token counters; while a request is active (or
+        # within HOLD_AFTER_REQUEST_SEC of activity), we freeze the
+        # baseline and measure deltas against it.
         self._idle_baseline_prompt: float = 0.0
         self._idle_baseline_gen: float = 0.0
         self._idle_baseline_seen: bool = False
+        # Wall-clock time of the most recent observation that *something*
+        # was happening — either running >= 1 OR token counters moved.
+        # Used to decide whether we're still inside the hold window.
+        self._last_active_at: float = 0.0
 
     async def snapshot(self) -> VllmSnapshot:
         now = time.perf_counter()
@@ -255,22 +267,39 @@ class VllmPoller:
 
         # Estimated live block count, derived from per-token counters
         # rather than vLLM's kv_cache_usage_perc (which doesn't track
-        # decode growth on hybrid Mamba/attention models).  When no
-        # request is active, the baseline rolls forward to the current
-        # cumulative totals; during a request, in-flight tokens are
-        # (current_total - baseline_at_idle).
-        if snap.running_requests <= 0:
-            self._idle_baseline_prompt = snap.prompt_tokens_total
-            self._idle_baseline_gen = snap.generation_tokens_total
-            self._idle_baseline_seen = True
-            snap.in_flight_tokens = 0
-        elif self._idle_baseline_seen:
+        # decode growth on hybrid Mamba/attention models).
+        #
+        # We treat the system as "active" if either (a) a request is
+        # currently running, or (b) the cumulative token counters
+        # advanced since the previous tick (which catches requests
+        # that fire and finish entirely between two of our polls —
+        # short Yes/No replies in particular).  While active, the
+        # baseline is frozen and in_flight = current - baseline.  Once
+        # HOLD_AFTER_REQUEST_SEC has passed with no activity, we roll
+        # the baseline forward and in_flight snaps to 0.
+        prompt_delta = snap.prompt_tokens_total - self._prev_prompt
+        gen_delta = snap.generation_tokens_total - self._prev_gen
+        is_active_now = (
+            snap.running_requests >= 1
+            or prompt_delta > 0
+            or gen_delta > 0
+        )
+        if is_active_now:
+            self._last_active_at = now
+        within_hold = (now - self._last_active_at) < self.HOLD_AFTER_REQUEST_SEC
+
+        if within_hold and self._idle_baseline_seen:
             in_flight = (
                 (snap.prompt_tokens_total - self._idle_baseline_prompt)
                 + (snap.generation_tokens_total - self._idle_baseline_gen)
             )
             snap.in_flight_tokens = max(0, int(round(in_flight)))
-        # else: started while a request was already running — leave at 0.
+        else:
+            self._idle_baseline_prompt = snap.prompt_tokens_total
+            self._idle_baseline_gen = snap.generation_tokens_total
+            self._idle_baseline_seen = True
+            snap.in_flight_tokens = 0
+
         if snap.kv_total_blocks > 0 and self.MAX_MODEL_LEN > 0:
             tokens_per_block = max(
                 1, math.ceil(self.MAX_MODEL_LEN / snap.kv_total_blocks)

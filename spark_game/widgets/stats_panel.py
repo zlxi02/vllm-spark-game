@@ -72,12 +72,9 @@ class StatsPanel(Widget):
     # so it stays the same wall-clock duration if INTERVAL_SEC changes.
     LATCH_HOLD_SEC = 3.0
     LATCH_TICKS = max(1, int(LATCH_HOLD_SEC / INTERVAL_SEC))
-    # Block-grid decay: the grid bypasses the simple max-latch and instead
-    # snaps up on rise, then drains exponentially with a 15%/sec rate plus
-    # a small floor.  Gives an attack-release "thump" per request that
-    # spectators can actually see.
-    GRID_DRAIN_PER_SEC = 0.15
-    GRID_DRAIN_FLOOR = 0.5  # blocks/tick at minimum, so small spikes still fade
+    # The block-grid release behavior lives in VllmPoller now: it
+    # holds in-flight tokens for HOLD_AFTER_REQUEST_SEC after the last
+    # observed activity, then snaps to 0.  No decay/latching here.
 
     def __init__(
         self,
@@ -97,9 +94,6 @@ class StatsPanel(Widget):
         self._gen_tps_latch: list[float] = []
         self._prompt_tps_latch: list[float] = []
         self._running_latch: list[int] = []
-        # Block-grid display state: snap up on rise, slow exponential drain
-        # on fall.  Independent from the latch; raw kv_cache_pct drives it.
-        self._grid_used_displayed: float = 0.0
 
     def compose(self) -> ComposeResult:
         yield Label("[ vLLM Live Telemetry ]", classes="heading")
@@ -190,21 +184,11 @@ class StatsPanel(Widget):
         #
         # vLLM's `kv_cache_usage_perc` is flat-per-request on hybrid
         # Mamba/attention models (Nemotron-Super), so we drive the grid
-        # from a token-count-based estimate computed in stats.py
-        # instead.  Same attack-release behavior: snap up immediately
-        # on rise, drain at GRID_DRAIN_PER_SEC of remaining per second
-        # with a floor.
-        target_blocks = vllm.estimated_kv_blocks
-        prev = self._grid_used_displayed
-        if target_blocks > prev:
-            self._grid_used_displayed = float(target_blocks)  # snap up
-        else:
-            drain = max(
-                self.GRID_DRAIN_FLOOR,
-                prev * self.GRID_DRAIN_PER_SEC * self.INTERVAL_SEC,
-            )
-            self._grid_used_displayed = max(float(target_blocks), prev - drain)
-        used_disp = int(round(self._grid_used_displayed))
+        # from a token-count-based estimate computed in stats.py.  The
+        # poller also handles the post-request hold (~2 s) before
+        # snapping back to 0, so the panel just renders whatever the
+        # snapshot reports.
+        used_disp = vllm.estimated_kv_blocks
         self.query_one("#kv-blocks-grid", BlockGrid).update_state(
             total=vllm.kv_total_blocks,
             used=used_disp,
