@@ -123,6 +123,7 @@ class StatsPanel(Widget):
             classes="stat-line",
         )
         yield BlockGrid(id="kv-blocks-grid")
+        yield Label("Scheduler", classes="group-label")
         yield Static("requests run=0 wait=0   completed=0", id="vllm-reqs", classes="stat-line")
         yield Static("gen 0.0 tok/s   prompt 0.0 tok/s", id="vllm-tps", classes="stat-line")
         yield Sparkline([0] * self.HISTORY_LEN, id="tps-spark")
