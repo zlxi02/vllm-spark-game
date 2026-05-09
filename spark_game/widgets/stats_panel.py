@@ -64,8 +64,14 @@ class StatsPanel(Widget):
 
     # Tick rate. 4 Hz catches the prefill spike that 1 Hz misses entirely.
     INTERVAL_SEC = 0.25
-    # 60 seconds of sparkline history at the current tick rate.
-    HISTORY_LEN = int(60.0 / INTERVAL_SEC)
+    # Sparkline scroll rate. Sparklines update once per second so the
+    # graphics don't shift jitterily at 4 Hz — but the *numbers* in the
+    # surrounding stat-lines update every tick.  We average the
+    # in-between samples into one sparkline column.
+    SPARK_INTERVAL_SEC = 1.0
+    SPARK_TICKS_PER_UPDATE = max(1, int(SPARK_INTERVAL_SEC / INTERVAL_SEC))
+    # 60 sparkline columns × SPARK_INTERVAL_SEC = 60 s of visible history.
+    HISTORY_LEN = 60
     # How long to keep vLLM-engine activity values "lit up" after the
     # spike subsides, so a fast inference burst doesn't snap back to 0
     # before viewers can see it.  Specified in seconds; converted to ticks
@@ -86,9 +92,16 @@ class StatsPanel(Widget):
         self._gpu = gpu
         self._vllm = vllm
         self._mounted_at = time.time()
+        # Sparkline columns (one per second). Per-tick samples accumulate
+        # in the *_pending lists and are averaged into the columns at the
+        # slow update cadence.
         self._gpu_history: list[float] = []
         self._tps_history: list[float] = []
         self._cpu_history: list[float] = []
+        self._gpu_pending: list[float] = []
+        self._tps_pending: list[float] = []
+        self._cpu_pending: list[float] = []
+        self._spark_tick: int = 0
         # Short ring buffers for "afterglow" of vLLM engine stats.
         self._kv_latch: list[float] = []
         self._gen_tps_latch: list[float] = []
@@ -199,8 +212,15 @@ class StatsPanel(Widget):
             f"[dim](est. from {vllm.in_flight_tokens:,} live tokens · "
             f"~33 tok/block)[/dim]"
         )
+        phase_label = {
+            "idle":    "[dim]· idle[/dim]      ",
+            "queued":  "[yellow]… queued[/yellow]    ",
+            "prefill": "[orange1]▶ prefill[/orange1]   ",
+            "decode":  "[bright_green]▶ decode[/bright_green]    ",
+        }.get(vllm.phase, "[dim]· idle[/dim]      ")
         self.query_one("#vllm-reqs", Static).update(
-            f"requests  run=[b]{run_disp}[/b]  "
+            f"{phase_label}  "
+            f"run=[b]{run_disp}[/b]  "
             f"wait=[b]{vllm.waiting_requests}[/b]  "
             f"completed=[b]{int(vllm.request_success_total)}[/b]"
         )
@@ -208,12 +228,28 @@ class StatsPanel(Widget):
             f"gen [b]{gen_disp:>5.1f}[/b] tok/s   "
             f"prompt [b]{prompt_disp:>5.1f}[/b] tok/s"
         )
-        # Sparkline shows the *raw* per-tick sample (no latching) so the
-        # spike + decay shape is visible.  Display fields above use latch.
-        self._tps_history.append(float(vllm.generation_tps))
-        if len(self._tps_history) > self.HISTORY_LEN:
-            self._tps_history = self._tps_history[-self.HISTORY_LEN:]
-        self.query_one("#tps-spark", Sparkline).data = list(self._tps_history)
+        # Sparklines update once per second so they don't shift
+        # jitterily at our 4 Hz polling rate.  We accumulate raw samples
+        # in *_pending each tick and push their average to the visible
+        # history at the slow update cadence.
+        self._tps_pending.append(float(vllm.generation_tps))
+        self._gpu_pending.append(float(gpu.util_pct))
+        self._cpu_pending.append(float(gpu.cpu_pct))
+        self._spark_tick = (self._spark_tick + 1) % self.SPARK_TICKS_PER_UPDATE
+        if self._spark_tick == 0:
+            for hist, pend in (
+                (self._tps_history, self._tps_pending),
+                (self._gpu_history, self._gpu_pending),
+                (self._cpu_history, self._cpu_pending),
+            ):
+                if pend:
+                    hist.append(sum(pend) / len(pend))
+                    pend.clear()
+                if len(hist) > self.HISTORY_LEN:
+                    del hist[: len(hist) - self.HISTORY_LEN]
+            self.query_one("#tps-spark", Sparkline).data = list(self._tps_history)
+            self.query_one("#gpu-util-spark", Sparkline).data = list(self._gpu_history)
+            self.query_one("#cpu-spark", Sparkline).data = list(self._cpu_history)
         self.query_one("#vllm-totals", Static).update(
             f"tokens   gen=[b]{int(vllm.generation_tokens_total):,}[/b]   "
             f"prompt=[b]{int(vllm.prompt_tokens_total):,}[/b]   "
@@ -233,19 +269,11 @@ class StatsPanel(Widget):
             f"power [b]{gpu.power_w:>5.1f}[/b] W   "
             f"temp [b]{gpu.temp_c}[/b]°C"
         )
-        self._gpu_history.append(float(gpu.util_pct))
-        if len(self._gpu_history) > self.HISTORY_LEN:
-            self._gpu_history = self._gpu_history[-self.HISTORY_LEN:]
-        self.query_one("#gpu-util-spark", Sparkline).data = list(self._gpu_history)
 
         # ── Host CPU ──────────────────────────────────────────────────
         self.query_one("#cpu-other", Static).update(
             f"CPU [b]{gpu.cpu_pct:>5.1f}%[/b]   load1 [b]{gpu.load1:>4.2f}[/b]"
         )
-        self._cpu_history.append(float(gpu.cpu_pct))
-        if len(self._cpu_history) > self.HISTORY_LEN:
-            self._cpu_history = self._cpu_history[-self.HISTORY_LEN:]
-        self.query_one("#cpu-spark", Sparkline).data = list(self._cpu_history)
 
     def update_last_response(self, ttft_ms: float | None, tok_per_s: float | None) -> None:
         ttft_str = f"{ttft_ms:.0f} ms" if ttft_ms is not None else "—"

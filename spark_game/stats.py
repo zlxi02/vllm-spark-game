@@ -41,6 +41,12 @@ class GpuSnapshot:
 @dataclass
 class VllmSnapshot:
     healthy: bool = False
+    # Coarse engine phase derived from per-tick counter deltas:
+    #   "idle"     — nothing running, no counters moved
+    #   "queued"   — request running but no token deltas this tick
+    #   "prefill"  — prompt_tokens_total advanced (consuming the prompt)
+    #   "decode"   — generation_tokens_total advanced (streaming output)
+    phase: str = "idle"
     kv_cache_pct: float = 0.0
     # PagedAttention block accounting.
     #
@@ -306,6 +312,29 @@ class VllmPoller:
             )
             est = math.ceil(snap.in_flight_tokens / tokens_per_block)
             snap.estimated_kv_blocks = min(est, snap.kv_total_blocks)
+
+        # Derived engine phase. Decode dominates over prefill when both
+        # advance in the same tick — by the time we observe a gen-token
+        # delta, prefill must have completed for that sequence.
+        # On the very first snapshot we don't have a reliable prev for
+        # deltas, so fall back to the running/waiting gauges only to
+        # avoid a spurious "decode" reading from cumulative-counter
+        # bootstrapping.
+        if self._prev_at == 0:
+            if snap.running_requests >= 1 or snap.waiting_requests >= 1:
+                snap.phase = "queued"
+            else:
+                snap.phase = "idle"
+        elif gen_delta > 0:
+            snap.phase = "decode"
+        elif prompt_delta > 0:
+            snap.phase = "prefill"
+        elif snap.running_requests >= 1:
+            snap.phase = "queued"
+        elif snap.waiting_requests >= 1:
+            snap.phase = "queued"
+        else:
+            snap.phase = "idle"
 
         if prefix_queries > 0:
             snap.prefix_cache_hit_pct = (prefix_hits / prefix_queries) * 100.0
