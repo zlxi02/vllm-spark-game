@@ -257,8 +257,9 @@ class SparkGameApp(App):
             # Write per-request telemetry whether or not the turn counted —
             # the inference happened either way and the stats panel should
             # reflect it.  Classify as "guess" if the sanitized reply is a
-            # Guess: line, else "question".
-            kind = "guess" if full.lower().startswith("guess:") else "question"
+            # Guess: line, else "judge" (the role that answered; the asker
+            # role is what *generated* the question on the prior row).
+            kind = "guess" if full.lower().startswith("guess:") else "judge"
             self._log_request(kind=kind, q_num=g.attempts, question=text, response=full)
         except Exception as e:
             chat.complete_streaming_response(f"[red]Model error: {e}[/red]")

@@ -15,7 +15,8 @@ from textual.widget import Widget
 
 
 _KIND_STYLE = {
-    "question": "bright_cyan",
+    "judge": "bright_cyan",      # judge answering a yes/no question
+    "question": "bright_cyan",   # legacy alias for "judge" in old log entries
     "hint": "bright_yellow",
     "guess": "bright_magenta",
     "asker": "bright_blue",      # auto-mode: the LLM asker producing a Q

@@ -18,7 +18,7 @@ from collections.abc import AsyncIterator
 
 # Late-imported to avoid a circular dependency: game.py imports prompts,
 # llm imports game and auto_player.
-from .game import Turn
+from .game import MAX_QUESTIONS, Turn
 
 
 AUTO_ASKER_SYSTEM_PROMPT = (
@@ -28,7 +28,12 @@ AUTO_ASKER_SYSTEM_PROMPT = (
     "Each turn, output EXACTLY ONE short sentence ending in '?'. No "
     "reasoning, no preamble, no quote marks. Either:\n"
     "  1. Ask a strategic yes/no question that narrows the space.\n"
-    "  2. Make a final guess phrased like 'Is it ___?'\n\n"
+    "  2. Make a guess phrased like 'Is it ___?'\n\n"
+    "When to guess vs. ask:\n"
+    "  - If you have >80% confidence in a specific answer, guess now.\n"
+    "  - If this is your last remaining question, guess — take your "
+    "best shot rather than asking another yes/no.\n"
+    "  - Otherwise, ask a question that narrows the space.\n\n"
     "Strategy notes:\n"
     "  - Use earlier yes/no answers to eliminate possibilities. Don't "
     "ignore them.\n"
@@ -36,9 +41,8 @@ AUTO_ASKER_SYSTEM_PROMPT = (
     "category) before drilling into specifics.\n"
     "  - Don't repeat or paraphrase questions that have already been "
     "answered.\n"
-    "  - When the answer space has narrowed to a handful of "
-    "candidates, guess. Don't drag it out — fewer questions wins "
-    "better swag.\n"
+    "  - Fewer questions wins better swag — don't drag it out once "
+    "you're confident.\n"
 )
 
 
@@ -62,9 +66,16 @@ def auto_asker_user_prompt(category: str, turns: list[Turn]) -> str:
         if lines
         else "  (none yet — this is your first question)"
     )
+    # Budget: each ordinary turn costs 1, each hint costs 2. The turn
+    # being generated *now* is the (used+1)-th. When used+1 == MAX, this
+    # is the last shot — the system prompt tells the model to guess.
+    used = sum(2 if t.is_hint else 1 for t in turns)
+    turn_num = used + 1
+    last_marker = " (LAST QUESTION — guess now)" if turn_num >= MAX_QUESTIONS else ""
     return (
         f"Category: {category}\n\n"
         f"History so far:\n{history}\n\n"
+        f"This is question {turn_num} of {MAX_QUESTIONS}.{last_marker}\n\n"
         "Your next question or guess (one sentence, ending in '?'):"
     )
 
