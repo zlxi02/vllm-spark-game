@@ -51,9 +51,13 @@ class SparkGameApp(App):
     """
 
     BINDINGS = [
-        Binding("ctrl+n", "new_game", "New game", show=True),
-        Binding("ctrl+a", "toggle_auto", "Auto-run", show=True),
-        Binding("ctrl+q", "quit", "Quit", show=True),
+        # `priority=True` keeps these bindings visible in the Footer and
+        # active even when the Input widget is focused — Textual's Input
+        # binds Ctrl-A to "cursor to start" and Ctrl-N to "next line"
+        # by Emacs convention, which would otherwise shadow ours.
+        Binding("ctrl+n", "new_game", "New game", show=True, priority=True),
+        Binding("ctrl+a", "toggle_auto", "Auto-run", show=True, priority=True),
+        Binding("ctrl+q", "quit", "Quit", show=True, priority=True),
     ]
 
     TITLE = "Welcome to 20 Questions with vLLM"
