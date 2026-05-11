@@ -49,6 +49,13 @@ def _fmt_tokens(v: int | None) -> str:
     return f"{v:,}"
 
 
+def _truncate(s: str, limit: int) -> str:
+    s = s.replace("\n", " ").strip()
+    if len(s) <= limit:
+        return s
+    return s[: max(1, limit - 1)].rstrip() + "…"
+
+
 class RequestLogPanel(Widget):
     """Scrolling list of the last N completed requests."""
 
@@ -94,6 +101,8 @@ class RequestLogPanel(Widget):
         kind = (e.get("kind") or "question").lower()
         kind_style = _KIND_STYLE.get(kind, "bright_cyan")
         q_num = e.get("q_num")
+        question = e.get("question") or ""
+        response = e.get("response") or ""
         ttlt_ms = e.get("ttlt_ms")
         prompt_tokens = e.get("prompt_tokens")
         completion_tokens = e.get("completion_tokens")
@@ -110,7 +119,15 @@ class RequestLogPanel(Widget):
         text.append(f"  · {_fmt_ms(ttlt_ms)}", style="grey70")
         text.append("\n")
 
-        # Line 2: latency breakdown
+        # Line 2: the actual exchange. Truncate so a long hint or
+        # rambly question doesn't blow up the row height.
+        text.append("   ")
+        text.append(f"“{_truncate(question, 50)}”", style="yellow")
+        text.append("  →  ", style="grey39")
+        text.append(f"“{_truncate(response, 60)}”", style=kind_style)
+        text.append("\n")
+
+        # Line 3: latency breakdown
         text.append("   ")
         text.append(f"TTFT {_fmt_ms(ttft_ms)}", style="cyan")
         text.append("  ·  ", style="grey39")
@@ -121,7 +138,7 @@ class RequestLogPanel(Widget):
         text.append(f"TTLT {_fmt_ms(ttlt_ms)}", style="cyan")
         text.append("\n")
 
-        # Line 3: token counts + throughput
+        # Line 4: token counts + throughput
         text.append("   ")
         text.append(
             f"in {_fmt_tokens(prompt_tokens)} @ {_fmt_tps(input_tps)}",

@@ -406,10 +406,21 @@ class RequestLogTail:
         self._entries: deque[dict] = deque(maxlen=max_entries)
         self._offset: int = 0
         self._inode: int | None = None
-        # Seed: if the file exists at startup, jump to its end so we only
-        # show requests that happen *after* the stats app launches.
+        # Seed: if the file exists at startup, read it all so the panel
+        # populates immediately with the most-recent history.  The deque
+        # cap keeps memory bounded even if the file is huge.  After the
+        # initial read we tail from end-of-file.
         if self._path.exists():
             try:
+                with self._path.open("r", encoding="utf-8") as f:
+                    for line in f:
+                        line = line.strip()
+                        if not line:
+                            continue
+                        try:
+                            self._entries.append(json.loads(line))
+                        except json.JSONDecodeError:
+                            continue
                 st = self._path.stat()
                 self._offset = st.st_size
                 self._inode = st.st_ino

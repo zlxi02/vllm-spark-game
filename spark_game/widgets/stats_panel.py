@@ -24,7 +24,6 @@ from textual.widgets import Label, ProgressBar, Sparkline, Static
 from ..stats import (
     GpuPoller, GpuSnapshot, RequestLogTail, VllmPoller, VllmSnapshot, fmt_duration,
 )
-from .block_grid import BlockGrid
 from .request_log import RequestLogPanel
 
 
@@ -110,7 +109,6 @@ class StatsPanel(Widget):
         self._cpu_pending: list[float] = []
         self._spark_tick: int = 0
         # Short ring buffers for "afterglow" of vLLM engine stats.
-        self._kv_latch: list[float] = []
         self._gen_tps_latch: list[float] = []
         self._prompt_tps_latch: list[float] = []
         self._running_latch: list[int] = []
@@ -119,28 +117,20 @@ class StatsPanel(Widget):
         yield Label("[ vLLM Live Telemetry ]", classes="heading")
         yield Static("uptime —", id="uptime", classes="stat-line")
 
-        # ── vLLM Engine (top) ─────────────────────────────────────────
+        # ── Recent requests (top — primary visual the spectator scans) ─
+        yield Label("Recent requests", classes="group-label")
+        yield RequestLogPanel(id="req-log")
+
+        # ── vLLM Engine ───────────────────────────────────────────────
         yield Label("vLLM Engine", classes="group-label")
         yield Static("status: ?", id="vllm-status", classes="stat-line")
-        yield Static("KV cache 0%", id="kv-cache", classes="stat-line")
-        yield ProgressBar(total=100, show_eta=False, show_percentage=False, id="kv-cache-bar")
-        yield Static(
-            "PagedAttention blocks  0 / 0",
-            id="kv-blocks-caption",
-            classes="stat-line",
-        )
-        yield BlockGrid(id="kv-blocks-grid")
         yield Label("Scheduler", classes="group-label")
         yield Static("requests run=0 wait=0   completed=0", id="vllm-reqs", classes="stat-line")
         yield Static("gen 0.0 tok/s   prompt 0.0 tok/s", id="vllm-tps", classes="stat-line")
         yield Sparkline([0] * self.HISTORY_LEN, id="tps-spark")
         yield Static("tokens   gen=0   prompt=0   prefix-cache 0.0%", id="vllm-totals", classes="stat-line")
 
-        # ── Recent requests (per-request telemetry from game JSONL) ───
-        yield Label("Recent requests", classes="group-label")
-        yield RequestLogPanel(id="req-log")
-
-        # ── Memory (unified, top) ─────────────────────────────────────
+        # ── Memory (unified) ───────────────────────────────────────────
         yield Label("Memory (unified)", classes="group-label")
         yield Static("0 / 0 MiB", id="gpu-mem", classes="stat-line")
         yield ProgressBar(total=100, show_eta=False, show_percentage=False, id="gpu-mem-bar")
@@ -195,38 +185,14 @@ class StatsPanel(Widget):
                 del buf[0]
             return buf
 
-        kv_buf = _latch(self._kv_latch, float(vllm.kv_cache_pct))
         gen_buf = _latch(self._gen_tps_latch, float(vllm.generation_tps))
         prompt_buf = _latch(self._prompt_tps_latch, float(vllm.prompt_tps))
         run_buf = _latch(self._running_latch, int(vllm.running_requests))
 
-        kv_disp = max(kv_buf)
         gen_disp = max(gen_buf)
         prompt_disp = max(prompt_buf)
         run_disp = max(run_buf)
 
-        self.query_one("#kv-cache", Static).update(f"KV cache  [b]{kv_disp:5.1f}%[/b]")
-        self.query_one("#kv-cache-bar", ProgressBar).update(progress=kv_disp)
-
-        # PagedAttention block grid.
-        #
-        # vLLM's `kv_cache_usage_perc` is flat-per-request on hybrid
-        # Mamba/attention models (Nemotron-Super), so we drive the grid
-        # from a token-count-based estimate computed in stats.py.  The
-        # poller also handles the post-request hold (~2 s) before
-        # snapping back to 0, so the panel just renders whatever the
-        # snapshot reports.
-        used_disp = vllm.estimated_kv_blocks
-        self.query_one("#kv-blocks-grid", BlockGrid).update_state(
-            total=vllm.kv_total_blocks,
-            used=used_disp,
-        )
-        self.query_one("#kv-blocks-caption", Static).update(
-            f"PagedAttention blocks  [b]{used_disp}[/b] / "
-            f"[b]{vllm.kv_total_blocks}[/b]  "
-            f"[dim](est. from {vllm.in_flight_tokens:,} live tokens · "
-            f"~33 tok/block)[/dim]"
-        )
         phase_label = {
             "idle":    "[dim]· idle[/dim]      ",
             "queued":  "[yellow]… queued[/yellow]    ",

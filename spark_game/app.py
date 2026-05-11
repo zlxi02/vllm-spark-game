@@ -202,7 +202,7 @@ class SparkGameApp(App):
             # reflect it.  Classify as "guess" if the sanitized reply is a
             # Guess: line, else "question".
             kind = "guess" if full.lower().startswith("guess:") else "question"
-            self._log_request(kind=kind, q_num=g.attempts)
+            self._log_request(kind=kind, q_num=g.attempts, question=text, response=full)
         except Exception as e:
             chat.complete_streaming_response(f"[red]Model error: {e}[/red]")
             return
@@ -241,7 +241,7 @@ class SparkGameApp(App):
             )
             record_hint(g, hint_text)
             chat.update_footer(g)
-            self._log_request(kind="hint", q_num=g.attempts)
+            self._log_request(kind="hint", q_num=g.attempts, question="/hint", response=hint_text)
         except Exception as e:
             chat.complete_streaming_response(f"[red]Model error: {e}[/red]")
             return
@@ -251,7 +251,7 @@ class SparkGameApp(App):
         if g.state == State.LOSE:
             chat.show_lose(g, reward_tier(g))
 
-    def _log_request(self, kind: str, q_num: int) -> None:
+    def _log_request(self, kind: str, q_num: int, question: str, response: str) -> None:
         """Append the latest LLM call's stats to the per-request log."""
         s: StreamStats = self._llm.last_stats
         # TPOT: mean ms per output token across decode.
@@ -267,6 +267,8 @@ class SparkGameApp(App):
                 "ts": time.time(),
                 "q_num": q_num,
                 "kind": kind,
+                "question": question,
+                "response": response,
                 "ttft_ms": s.ttft_ms,
                 "tpot_ms": tpot_ms,
                 "itl_p95_ms": s.itl_p95_ms,
