@@ -6,6 +6,7 @@ side-by-side.
 
 Key bindings:
     Ctrl-N    → start a new game
+    Ctrl-A    → toggle auto-run (LLM agent asks the questions)
     Ctrl-Q    → quit
     /giveup   → typed in the input field — forfeit the game
     /hint     → ask for a vague clue (costs 2 questions)
@@ -22,6 +23,7 @@ from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.widgets import Footer, Header, Input
 
+from .auto_player import AutoPlayer
 from .game import (
     GameState, MAX_QUESTIONS, State, append_request_log, give_up,
     log_game_start, record_hint, record_judge_turn, reset, reward_tier,
@@ -50,6 +52,7 @@ class SparkGameApp(App):
 
     BINDINGS = [
         Binding("ctrl+n", "new_game", "New game", show=True),
+        Binding("ctrl+a", "toggle_auto", "Auto-run", show=True),
         Binding("ctrl+q", "quit", "Quit", show=True),
     ]
 
@@ -60,6 +63,12 @@ class SparkGameApp(App):
         self._llm = LLM()
         self._game: GameState = reset()
         self._busy: bool = False  # locks input while LLM call in flight
+        # Auto-run mode: an LLM agent generates questions; toggled by
+        # Ctrl-A.  `_auto_running` is the cooperative-cancel flag the
+        # loop polls between iterations / chunks.
+        self._auto_player = AutoPlayer(self._llm)
+        self._auto_running: bool = False
+        self._auto_task: asyncio.Task | None = None
 
     def compose(self) -> ComposeResult:
         yield Header(show_clock=True)
@@ -78,6 +87,7 @@ class SparkGameApp(App):
     # ── Bindings ───────────────────────────────────────────────────────────
 
     async def action_new_game(self) -> None:
+        await self._stop_auto()
         self._game = reset()
         chat = self.query_one(ChatPanel)
         chat.hide_reward_banner()
@@ -85,8 +95,47 @@ class SparkGameApp(App):
         log_game_start()
 
     async def action_quit(self) -> None:
+        await self._stop_auto()
         await self._teardown()
         self.exit()
+
+    async def action_toggle_auto(self) -> None:
+        """Ctrl-A: start or stop the LLM-asker auto-run loop."""
+        chat = self.query_one(ChatPanel)
+        if self._auto_running:
+            await self._stop_auto()
+            chat.complete_streaming_response(
+                "[dim italic]auto-run paused — type your own question, or "
+                "Ctrl-A to resume[/]"
+            )
+            return
+        if self._game.state != State.ASK_QUESTIONS:
+            chat.complete_streaming_response(
+                "Pick a category first — auto-run only works during questioning."
+            )
+            return
+        # Don't restart if a prior loop is still winding down.
+        if self._auto_task is not None and not self._auto_task.done():
+            return
+        chat.complete_streaming_response(
+            "[dim italic]auto-run started — Ctrl-A to stop[/]"
+        )
+        self._auto_running = True
+        self._auto_task = asyncio.create_task(self._auto_run_loop())
+
+    async def _stop_auto(self) -> None:
+        """Set the cancel flag and wait for the loop to wind down."""
+        if not self._auto_running and (
+            self._auto_task is None or self._auto_task.done()
+        ):
+            return
+        self._auto_running = False
+        if self._auto_task is not None:
+            try:
+                await asyncio.wait_for(self._auto_task, timeout=10.0)
+            except (asyncio.TimeoutError, Exception):
+                pass
+        self._auto_task = None
 
     # ── Input handler — drives the state machine ───────────────────────────
 
@@ -346,6 +395,75 @@ class SparkGameApp(App):
 
         # Fallback — couldn't classify; return original text trimmed
         return s.rstrip(". ") or "I don't know"
+
+    async def _auto_run_loop(self) -> None:
+        """Drive the asker agent: type a question, submit, repeat.
+
+        Runs until `self._auto_running` becomes False or the game ends.
+        Cooperative cancellation only — checks the flag between turns
+        and inside the typing animation, so a Ctrl-A press never leaves
+        the inference layer in an inconsistent state.
+        """
+        try:
+            input_widget = self.query_one("#input", Input)
+            chat = self.query_one(ChatPanel)
+            while self._auto_running:
+                g = self._game
+                if g.state != State.ASK_QUESTIONS or not g.is_active:
+                    break
+                # Wait for any in-flight inference (e.g. user just
+                # submitted a question manually) to settle before we
+                # start typing the next one.
+                while self._busy and self._auto_running:
+                    await asyncio.sleep(0.1)
+                if not self._auto_running:
+                    break
+
+                # Brief pause so consecutive turns don't blur together.
+                await asyncio.sleep(0.6)
+                if not self._auto_running:
+                    break
+
+                # Stream the asker's question into the input field. We
+                # smooth chunk arrival into per-char typing so the
+                # animation feels natural rather than chunky.
+                input_widget.value = ""
+                buf = ""
+                try:
+                    async for chunk in self._auto_player.next_question(
+                        g.category, g.turns
+                    ):
+                        if not self._auto_running:
+                            break
+                        for ch in chunk:
+                            if not self._auto_running:
+                                break
+                            buf += ch
+                            input_widget.value = buf
+                            await asyncio.sleep(0.012)
+                except Exception as e:
+                    chat.complete_streaming_response(
+                        f"[red]Auto-asker error: {e}[/red]"
+                    )
+                    break
+                if not self._auto_running:
+                    break
+
+                question = buf.strip().strip('"\'')
+                if not question:
+                    continue
+                # Hold the typed question on screen for a beat so the
+                # audience can read it before it goes into the judge.
+                await asyncio.sleep(0.5)
+                input_widget.value = ""
+
+                # Hand off to the normal question handler.  It sets
+                # self._busy, records the turn, logs JSONL, etc.
+                await self._handle_question(question)
+        finally:
+            # Always clear the flag so a stuck loop doesn't strand the
+            # UI in "auto" state.
+            self._auto_running = False
 
     async def _teardown(self) -> None:
         # No telemetry pollers here — those live in stats_app.

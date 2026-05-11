@@ -277,6 +277,82 @@ class LLM:
             gaps_ms = [(ct[i] - ct[i - 1]) * 1000 for i in range(1, len(ct))]
             self.last_stats.itl_p95_ms = _p95(gaps_ms)
 
+    async def ask_question(
+        self, category: str, turns: list
+    ) -> AsyncIterator[str]:
+        """Stream the auto-asker agent's next question.
+
+        Used by auto-run mode (Ctrl-A in the game app).  The agent does
+        NOT see the secret — only the category and prior Q/A turns.
+        Populates self.last_stats with the same per-request metrics as
+        judge() / hint().
+        """
+        # Local import avoids a circular dependency: game → prompts and
+        # auto_player → game, while llm is imported by both.
+        from .auto_player import AUTO_ASKER_SYSTEM_PROMPT, auto_asker_user_prompt
+
+        self.last_stats = StreamStats()
+        start = time.perf_counter()
+        first_token_at: float | None = None
+
+        stream = await self._client.chat.completions.create(
+            model=self.model,
+            messages=[
+                {"role": "system", "content": AUTO_ASKER_SYSTEM_PROMPT},
+                {"role": "user", "content": auto_asker_user_prompt(category, turns)},
+            ],
+            # One short sentence — keep it tight.
+            max_tokens=60,
+            # Warmer so questions vary across runs/turns and the agent
+            # explores instead of always asking the same opener.
+            temperature=0.7,
+            stream=True,
+            stream_options={"include_usage": True},
+            extra_body={"chat_template_kwargs": {"enable_thinking": False}},
+        )
+
+        token_count = 0
+        async for chunk in stream:
+            usage = getattr(chunk, "usage", None)
+            if usage is not None:
+                self.last_stats.prompt_tokens = int(getattr(usage, "prompt_tokens", 0) or 0)
+                self.last_stats.completion_tokens = int(getattr(usage, "completion_tokens", 0) or 0)
+            if not chunk.choices:
+                continue
+            delta = chunk.choices[0].delta.content
+            if delta is None:
+                continue
+            now = time.perf_counter()
+            if first_token_at is None:
+                first_token_at = now
+                self.last_stats.ttft_ms = (first_token_at - start) * 1000
+            self.last_stats.chunk_times.append(now - start)
+            token_count += 1
+            yield delta
+
+        end = time.perf_counter()
+        total_ms = (end - start) * 1000
+        self.last_stats.total_ms = total_ms
+        self.last_stats.ttlt_ms = total_ms
+        self.last_stats.tokens = token_count
+        decode_secs = end - (first_token_at or end)
+        if decode_secs > 0 and token_count > 0:
+            self.last_stats.tok_per_s = token_count / decode_secs
+
+        if self.last_stats.completion_tokens == 0:
+            self.last_stats.completion_tokens = token_count
+        if self.last_stats.ttft_ms and self.last_stats.ttft_ms > 0 and self.last_stats.prompt_tokens:
+            self.last_stats.input_tps = (
+                self.last_stats.prompt_tokens / (self.last_stats.ttft_ms / 1000.0)
+            )
+        if decode_secs > 0 and self.last_stats.completion_tokens:
+            self.last_stats.output_tps = self.last_stats.completion_tokens / decode_secs
+
+        ct = self.last_stats.chunk_times
+        if len(ct) >= 2:
+            gaps_ms = [(ct[i] - ct[i - 1]) * 1000 for i in range(1, len(ct))]
+            self.last_stats.itl_p95_ms = _p95(gaps_ms)
+
     async def warmup(self) -> None:
         """Fire a tiny request to trigger Inductor JIT compile + warm cache."""
         try:
