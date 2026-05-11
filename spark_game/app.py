@@ -452,13 +452,26 @@ class SparkGameApp(App):
                 question = buf.strip().strip('"\'')
                 if not question:
                     continue
+                # Log the asker's inference as its own JSONL entry
+                # BEFORE _handle_question resets last_stats for the
+                # judge call.  Two rows per auto-turn — clearer
+                # provenance in the request panel and accurate
+                # per-call metrics (asker prompt is ~200 tokens,
+                # judge prompt is ~2000+).
+                self._log_request(
+                    kind="asker",
+                    q_num=self._game.attempts + 1,
+                    question="(generating Q)",
+                    response=question,
+                )
                 # Hold the typed question on screen for a beat so the
                 # audience can read it before it goes into the judge.
                 await asyncio.sleep(0.5)
                 input_widget.value = ""
 
                 # Hand off to the normal question handler.  It sets
-                # self._busy, records the turn, logs JSONL, etc.
+                # self._busy, records the turn, and writes its own
+                # JSONL entry with kind="question"/"guess".
                 await self._handle_question(question)
         finally:
             # Always clear the flag so a stuck loop doesn't strand the

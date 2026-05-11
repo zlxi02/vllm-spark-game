@@ -18,6 +18,7 @@ _KIND_STYLE = {
     "question": "bright_cyan",
     "hint": "bright_yellow",
     "guess": "bright_magenta",
+    "asker": "bright_blue",      # auto-mode: the LLM asker producing a Q
 }
 
 
