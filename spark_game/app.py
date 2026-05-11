@@ -239,7 +239,10 @@ class SparkGameApp(App):
         chat.add_user_message("/hint")
         self._busy = True
         try:
-            hint_text = await self._llm.hint(g.target, g.category)
+            buf = ""
+            async for chunk in self._llm.hint(g.target, g.category):
+                buf += chunk
+            hint_text = buf.strip().rstrip('"\'”')
             chat.complete_streaming_response(
                 f"[i yellow]Hint (–2 questions):[/i yellow] {hint_text}"
             )

@@ -169,49 +169,113 @@ class LLM:
             gaps_ms = [(ct[i] - ct[i - 1]) * 1000 for i in range(1, len(ct))]
             self.last_stats.itl_p95_ms = _p95(gaps_ms)
 
-    async def hint(self, target: str, category: str) -> str:
-        """One-shot vague clue about the secret. Non-streaming.
+    async def hint(self, target: str, category: str) -> AsyncIterator[str]:
+        """Stream a vague clue about the secret, token-by-token.
 
         Costs the player 2 questions in the game-state accounting (see
-        `game.record_hint`).  Slightly warmer temperature than judging
-        because we want varied phrasings across multiple hint uses, and
-        a small max_tokens cap so it stays a single sentence.
+        `game.record_hint`).  Streamed so the per-request log captures
+        the same TTFT / TPOT / ITL p95 metrics it captures for the
+        judge — and so spectators see the clue type out the same way
+        the judge replies do.
+
+        Yields chunks; populates self.last_stats once the stream ends.
         """
         self.last_stats = StreamStats()
         start = time.perf_counter()
-        resp = await self._client.chat.completions.create(
+        first_token_at: float | None = None
+
+        stream = await self._client.chat.completions.create(
             model=self.model,
             messages=[
                 {"role": "system", "content": HINT_SYSTEM_PROMPT},
                 {"role": "user", "content": hint_user_prompt(target, category)},
             ],
+            # Single short sentence — keep it tight.
             max_tokens=80,
+            # Warmer than judging so multiple hints in one game don't
+            # repeat themselves verbatim.
             temperature=0.7,
+            stream=True,
+            stream_options={"include_usage": True},
             extra_body={"chat_template_kwargs": {"enable_thinking": False}},
         )
-        end = time.perf_counter()
-        text = (resp.choices[0].message.content or "").strip()
-        # Defensive cleanup: strip stray quotes / "Hint:" prefixes that
-        # the model sometimes adds despite the system prompt.
-        for prefix in ("Hint:", "hint:", "HINT:", "Clue:", "clue:"):
-            if text.startswith(prefix):
-                text = text[len(prefix):].lstrip()
-        text = text.strip(' "\'')
 
-        # Populate last_stats so the request log shows the hint inference
-        # alongside ordinary questions.  No TTFT (non-streaming).
+        # Strip stray "Hint:" / quote prefixes the model sometimes adds,
+        # but only on the very first chunk so we don't keep scanning.
+        leading_buf = ""
+        prefix_stripped = False
+
+        token_count = 0
+        async for chunk in stream:
+            usage = getattr(chunk, "usage", None)
+            if usage is not None:
+                self.last_stats.prompt_tokens = int(getattr(usage, "prompt_tokens", 0) or 0)
+                self.last_stats.completion_tokens = int(getattr(usage, "completion_tokens", 0) or 0)
+            if not chunk.choices:
+                continue
+            delta = chunk.choices[0].delta.content
+            if delta is None:
+                continue
+            now = time.perf_counter()
+            if first_token_at is None:
+                first_token_at = now
+                self.last_stats.ttft_ms = (first_token_at - start) * 1000
+            self.last_stats.chunk_times.append(now - start)
+            token_count += 1
+
+            if not prefix_stripped:
+                leading_buf += delta
+                # Wait until we have enough text to safely scan/strip,
+                # or until we've collected more than the longest prefix
+                # we care about.
+                if len(leading_buf) < 8 and "\n" not in leading_buf:
+                    continue
+                cleaned = leading_buf
+                for prefix in ("Hint:", "hint:", "HINT:", "Clue:", "clue:"):
+                    if cleaned.startswith(prefix):
+                        cleaned = cleaned[len(prefix):].lstrip()
+                        break
+                cleaned = cleaned.lstrip(' "\'“')
+                prefix_stripped = True
+                if cleaned:
+                    yield cleaned
+                continue
+
+            yield delta
+
+        # Flush any tail still in leading_buf (very short hint).
+        if not prefix_stripped and leading_buf:
+            cleaned = leading_buf
+            for prefix in ("Hint:", "hint:", "HINT:", "Clue:", "clue:"):
+                if cleaned.startswith(prefix):
+                    cleaned = cleaned[len(prefix):].lstrip()
+                    break
+            cleaned = cleaned.lstrip(' "\'“')
+            if cleaned:
+                yield cleaned
+
+        end = time.perf_counter()
         total_ms = (end - start) * 1000
         self.last_stats.total_ms = total_ms
         self.last_stats.ttlt_ms = total_ms
-        usage = getattr(resp, "usage", None)
-        if usage is not None:
-            self.last_stats.prompt_tokens = int(getattr(usage, "prompt_tokens", 0) or 0)
-            self.last_stats.completion_tokens = int(getattr(usage, "completion_tokens", 0) or 0)
-        if self.last_stats.completion_tokens and total_ms > 0:
-            self.last_stats.output_tps = (
-                self.last_stats.completion_tokens / (total_ms / 1000.0)
+        self.last_stats.tokens = token_count
+        decode_secs = end - (first_token_at or end)
+        if decode_secs > 0 and token_count > 0:
+            self.last_stats.tok_per_s = token_count / decode_secs
+
+        if self.last_stats.completion_tokens == 0:
+            self.last_stats.completion_tokens = token_count
+        if self.last_stats.ttft_ms and self.last_stats.ttft_ms > 0 and self.last_stats.prompt_tokens:
+            self.last_stats.input_tps = (
+                self.last_stats.prompt_tokens / (self.last_stats.ttft_ms / 1000.0)
             )
-        return text
+        if decode_secs > 0 and self.last_stats.completion_tokens:
+            self.last_stats.output_tps = self.last_stats.completion_tokens / decode_secs
+
+        ct = self.last_stats.chunk_times
+        if len(ct) >= 2:
+            gaps_ms = [(ct[i] - ct[i - 1]) * 1000 for i in range(1, len(ct))]
+            self.last_stats.itl_p95_ms = _p95(gaps_ms)
 
     async def warmup(self) -> None:
         """Fire a tiny request to trigger Inductor JIT compile + warm cache."""
