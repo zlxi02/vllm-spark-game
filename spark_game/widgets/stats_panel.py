@@ -21,8 +21,11 @@ from textual.reactive import reactive
 from textual.widget import Widget
 from textual.widgets import Label, ProgressBar, Sparkline, Static
 
-from ..stats import GpuPoller, GpuSnapshot, VllmPoller, VllmSnapshot, fmt_duration
+from ..stats import (
+    GpuPoller, GpuSnapshot, RequestLogTail, VllmPoller, VllmSnapshot, fmt_duration,
+)
 from .block_grid import BlockGrid
+from .request_log import RequestLogPanel
 
 
 class StatsPanel(Widget):
@@ -86,11 +89,15 @@ class StatsPanel(Widget):
         self,
         gpu: GpuPoller,
         vllm: VllmPoller,
+        request_log: RequestLogTail | None = None,
         **kwargs,
     ) -> None:
         super().__init__(**kwargs)
         self._gpu = gpu
         self._vllm = vllm
+        # Tail the JSONL request log the game process writes.  Owned here
+        # so the standalone stats_app doesn't need to construct one.
+        self._req_log = request_log if request_log is not None else RequestLogTail()
         self._mounted_at = time.time()
         # Sparkline columns (one per second). Per-tick samples accumulate
         # in the *_pending lists and are averaged into the columns at the
@@ -129,6 +136,10 @@ class StatsPanel(Widget):
         yield Sparkline([0] * self.HISTORY_LEN, id="tps-spark")
         yield Static("tokens   gen=0   prompt=0   prefix-cache 0.0%", id="vllm-totals", classes="stat-line")
 
+        # ── Recent requests (per-request telemetry from game JSONL) ───
+        yield Label("Recent requests", classes="group-label")
+        yield RequestLogPanel(id="req-log")
+
         # ── Memory (unified, top) ─────────────────────────────────────
         yield Label("Memory (unified)", classes="group-label")
         yield Static("0 / 0 MiB", id="gpu-mem", classes="stat-line")
@@ -153,6 +164,9 @@ class StatsPanel(Widget):
     async def _tick(self) -> None:
         gpu = self._gpu.snapshot()
         vllm = await self._vllm.snapshot()
+        # Pick up any new JSONL entries the game wrote since last tick.
+        req_entries = self._req_log.poll()
+        self.query_one("#req-log", RequestLogPanel).update_entries(req_entries)
         self._render_panels(gpu, vllm)
 
     def _render_panels(self, gpu: GpuSnapshot, vllm: VllmSnapshot) -> None:

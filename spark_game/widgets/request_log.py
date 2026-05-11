@@ -1,0 +1,134 @@
+"""Per-request telemetry log widget.
+
+Renders the most-recent N completed inferences as a scrolling list,
+each row labeled with the question number and showing TTFT / TPOT /
+ITL / TTLT / input-throughput / output-throughput.
+
+Data comes from `stats.RequestLogTail`, which tails the JSONL file the
+game process writes (`~/spark-game/requests.jsonl`).
+"""
+
+from __future__ import annotations
+
+from rich.text import Text
+from textual.widget import Widget
+
+
+_KIND_STYLE = {
+    "question": "bright_cyan",
+    "hint": "bright_yellow",
+    "guess": "bright_magenta",
+}
+
+
+def _fmt_ms(v: float | None) -> str:
+    if v is None:
+        return "—"
+    if v >= 10_000:
+        return f"{v / 1000:.1f}s"
+    if v >= 1_000:
+        return f"{v / 1000:.2f}s"
+    if v >= 100:
+        return f"{int(v)}ms"
+    return f"{v:.1f}ms"
+
+
+def _fmt_tps(v: float | None) -> str:
+    if v is None or v <= 0:
+        return "—"
+    if v >= 10_000:
+        return f"{v / 1000:.1f}k tok/s"
+    if v >= 100:
+        return f"{int(v)} tok/s"
+    return f"{v:.1f} tok/s"
+
+
+def _fmt_tokens(v: int | None) -> str:
+    if v is None or v <= 0:
+        return "—"
+    return f"{v:,}"
+
+
+class RequestLogPanel(Widget):
+    """Scrolling list of the last N completed requests."""
+
+    DEFAULT_CSS = """
+    RequestLogPanel {
+        height: auto;
+        width: 100%;
+        margin-top: 0;
+        margin-bottom: 0;
+    }
+    """
+
+    def __init__(self, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self._entries: list[dict] = []
+
+    def update_entries(self, entries: list[dict]) -> None:
+        """Replace the buffer with the latest tail snapshot."""
+        if entries == self._entries:
+            return
+        # Shallow copy; entries are dicts of primitives.
+        self._entries = list(entries)
+        self.refresh()
+
+    def render(self) -> Text:
+        if not self._entries:
+            text = Text()
+            text.append("(no requests yet — fire one from the game)",
+                        style="grey39 italic")
+            return text
+
+        text = Text(no_wrap=True)
+        # Render oldest-first so the newest sits at the bottom; users
+        # scan top-down and the most recent is what they care about.
+        for i, e in enumerate(self._entries):
+            if i > 0:
+                text.append("\n")
+            self._render_entry(text, e)
+        return text
+
+    @staticmethod
+    def _render_entry(text: Text, e: dict) -> None:
+        kind = (e.get("kind") or "question").lower()
+        kind_style = _KIND_STYLE.get(kind, "bright_cyan")
+        q_num = e.get("q_num")
+        ttlt_ms = e.get("ttlt_ms")
+        prompt_tokens = e.get("prompt_tokens")
+        completion_tokens = e.get("completion_tokens")
+        ttft_ms = e.get("ttft_ms")
+        tpot_ms = e.get("tpot_ms")
+        itl_p95_ms = e.get("itl_p95_ms")
+        input_tps = e.get("input_tps")
+        output_tps = e.get("output_tps")
+
+        # Line 1: Q-num · kind · total latency
+        header = f"Q{q_num if q_num is not None else '?'}"
+        text.append(header, style=f"bold {kind_style}")
+        text.append(f"  · {kind}", style=kind_style)
+        text.append(f"  · {_fmt_ms(ttlt_ms)}", style="grey70")
+        text.append("\n")
+
+        # Line 2: latency breakdown
+        text.append("   ")
+        text.append(f"TTFT {_fmt_ms(ttft_ms)}", style="cyan")
+        text.append("  ·  ", style="grey39")
+        text.append(f"TPOT {_fmt_ms(tpot_ms)}/tok", style="cyan")
+        text.append("  ·  ", style="grey39")
+        text.append(f"ITL p95 {_fmt_ms(itl_p95_ms)}", style="cyan")
+        text.append("  ·  ", style="grey39")
+        text.append(f"TTLT {_fmt_ms(ttlt_ms)}", style="cyan")
+        text.append("\n")
+
+        # Line 3: token counts + throughput
+        text.append("   ")
+        text.append(
+            f"in {_fmt_tokens(prompt_tokens)} @ {_fmt_tps(input_tps)}",
+            style="green",
+        )
+        text.append("  ·  ", style="grey39")
+        text.append(
+            f"out {_fmt_tokens(completion_tokens)} @ {_fmt_tps(output_tps)}",
+            style="green",
+        )

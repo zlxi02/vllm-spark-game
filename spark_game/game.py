@@ -6,17 +6,22 @@ events (user input, LLM responses, key bindings).
 
 from __future__ import annotations
 
+import json
 import secrets
 import time
 from dataclasses import dataclass, field
 from enum import Enum, auto
 from pathlib import Path
+from typing import Any
 
 from .prompts import RewardTier, reward_for_attempts
 
 
 MAX_QUESTIONS = 20
 REDEMPTION_LOG = Path.home() / "spark-game" / "redemptions.log"
+# Append-only per-request telemetry log. Game writes one JSON line per
+# completed inference (judge or hint); stats_app tails it.
+REQUESTS_LOG = Path.home() / "spark-game" / "requests.jsonl"
 
 
 class State(Enum):
@@ -30,10 +35,11 @@ class State(Enum):
 
 @dataclass
 class Turn:
-    """One question/answer exchange."""
+    """One question/answer exchange (or one /hint usage)."""
     user: str
-    judge: str            # "Yes" / "No" / "Sometimes" / "I don't know" / "Guess: yes" / "Guess: no"
+    judge: str            # "Yes" / "No" / "Sometimes" / "I don't know" / "Guess: yes" / "Guess: no" / hint text
     is_guess: bool        # whether classified as a guess
+    is_hint: bool = False # /hint usage; costs 2 attempts instead of 1
     timestamp: float = field(default_factory=time.time)
 
 
@@ -49,8 +55,12 @@ class GameState:
 
     @property
     def attempts(self) -> int:
-        """Total turns the player has spent (questions + guesses)."""
-        return len(self.turns)
+        """Total questions-budget the player has spent.
+
+        Each ordinary turn (yes/no question, guess) costs 1.  Each
+        /hint usage costs 2 — that's the price for getting a clue.
+        """
+        return sum(2 if t.is_hint else 1 for t in self.turns)
 
     @property
     def is_active(self) -> bool:
@@ -125,3 +135,36 @@ def give_up(g: GameState) -> None:
     g.state = State.LOSE
     g.ended_at = time.time()
     _log_redemption(g)
+
+
+def record_hint(g: GameState, hint_text: str) -> None:
+    """Record a /hint usage. Costs 2 attempts. May end the game.
+
+    Caller is responsible for checking `g.attempts + 2 <= MAX_QUESTIONS`
+    before allowing the hint; this function only records what happened.
+    """
+    g.turns.append(Turn(user="/hint", judge=hint_text, is_guess=False, is_hint=True))
+    if g.attempts >= MAX_QUESTIONS:
+        g.state = State.LOSE
+        g.ended_at = time.time()
+        _log_redemption(g)
+
+
+def append_request_log(entry: dict[str, Any]) -> None:
+    """Append a single per-request telemetry entry to the JSONL log.
+
+    Schema (all numeric fields may be None if not measured):
+        ts, q_num, kind ('question'|'hint'|'guess'), ttft_ms, tpot_ms,
+        itl_p95_ms, ttlt_ms, prompt_tokens, completion_tokens,
+        input_tps, output_tps.
+
+    Best-effort: any error (disk full, permission, etc.) is swallowed
+    so a telemetry hiccup never kills the game.
+    """
+    try:
+        REQUESTS_LOG.parent.mkdir(parents=True, exist_ok=True)
+        line = json.dumps(entry, separators=(",", ":")) + "\n"
+        with REQUESTS_LOG.open("a", encoding="utf-8") as f:
+            f.write(line)
+    except OSError:
+        pass

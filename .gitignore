@@ -21,3 +21,4 @@ env/
 
 # Game state (regenerated at runtime)
 redemptions.log
+requests.jsonl

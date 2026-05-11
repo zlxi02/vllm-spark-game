@@ -2,18 +2,31 @@
 
 Sync at the wire level but called from Textual's async loop. NVML/psutil
 calls are sub-ms; /metrics is a localhost HTTP request via httpx.
+
+Also hosts `RequestLogTail`, which reads the JSONL request log the game
+process writes (`~/spark-game/requests.jsonl`).  The stats panel uses it
+to display the most-recent N completed requests.
 """
 
 from __future__ import annotations
 
+import json
 import math
 import time
+from collections import deque
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import httpx
 import psutil
 import pynvml
 from prometheus_client.parser import text_string_to_metric_families
+
+
+# Append-only telemetry log written by the game process.  Mirrors
+# `game.REQUESTS_LOG` — duplicated here so stats_app doesn't need to
+# import from game.py.
+REQUESTS_LOG_PATH: Path = Path.home() / "spark-game" / "requests.jsonl"
 
 
 # ── GPU + host snapshots ──────────────────────────────────────────────────
@@ -366,3 +379,83 @@ def fmt_duration(seconds: float) -> str:
     h = s // 3600
     m = (s % 3600) // 60
     return f"{h}h{m:02d}m"
+
+
+# ── Per-request telemetry tail ───────────────────────────────────────────
+
+
+class RequestLogTail:
+    """Tails the JSONL request log (`~/spark-game/requests.jsonl`).
+
+    The game process appends one JSON line per completed inference.
+    `poll()` reads any new bytes since the last call and keeps the most
+    recent `max_entries` parsed entries in a bounded deque.
+
+    Robust to:
+      - file not existing yet (returns empty)
+      - file being truncated/rotated (we detect a size shrink and rewind)
+      - malformed lines (skipped silently)
+    """
+
+    def __init__(
+        self,
+        path: Path = REQUESTS_LOG_PATH,
+        max_entries: int = 8,
+    ) -> None:
+        self._path = Path(path)
+        self._entries: deque[dict] = deque(maxlen=max_entries)
+        self._offset: int = 0
+        self._inode: int | None = None
+        # Seed: if the file exists at startup, jump to its end so we only
+        # show requests that happen *after* the stats app launches.
+        if self._path.exists():
+            try:
+                st = self._path.stat()
+                self._offset = st.st_size
+                self._inode = st.st_ino
+            except OSError:
+                pass
+
+    @property
+    def entries(self) -> list[dict]:
+        """Snapshot of buffered entries (oldest first)."""
+        return list(self._entries)
+
+    def poll(self) -> list[dict]:
+        """Read new lines since last poll, return current buffer."""
+        if not self._path.exists():
+            self._offset = 0
+            self._inode = None
+            return self.entries
+        try:
+            st = self._path.stat()
+        except OSError:
+            return self.entries
+
+        # Detect rotation/truncation: inode changed or file shrunk.
+        if self._inode is not None and st.st_ino != self._inode:
+            self._offset = 0
+        elif st.st_size < self._offset:
+            self._offset = 0
+        self._inode = st.st_ino
+
+        if st.st_size <= self._offset:
+            return self.entries
+
+        try:
+            with self._path.open("r", encoding="utf-8") as f:
+                f.seek(self._offset)
+                new_text = f.read()
+                self._offset = f.tell()
+        except OSError:
+            return self.entries
+
+        for line in new_text.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                self._entries.append(json.loads(line))
+            except json.JSONDecodeError:
+                continue
+        return self.entries

@@ -8,12 +8,14 @@ Key bindings:
     Ctrl-N    → start a new game
     Ctrl-Q    → quit
     /giveup   → typed in the input field — forfeit the game
+    /hint     → ask for a vague clue (costs 2 questions)
 """
 
 from __future__ import annotations
 
 import asyncio
 import random
+import time
 from typing import Optional
 
 from textual.app import App, ComposeResult
@@ -21,9 +23,10 @@ from textual.binding import Binding
 from textual.widgets import Footer, Header, Input
 
 from .game import (
-    GameState, MAX_QUESTIONS, State, give_up, record_judge_turn, reset, reward_tier,
+    GameState, MAX_QUESTIONS, State, append_request_log, give_up,
+    record_hint, record_judge_turn, reset, reward_tier,
 )
-from .llm import LLM
+from .llm import LLM, StreamStats
 from .prompts import CATEGORIES, pick_animal, pick_food, pick_tech_company
 from .widgets.chat_panel import ChatPanel
 
@@ -98,6 +101,9 @@ class SparkGameApp(App):
         # Slash commands work in any active state.
         if text.lower() in ("/giveup", "/forfeit", "/quit-game"):
             await self._handle_giveup()
+            return
+        if text.lower() in ("/hint", "/clue"):
+            await self._handle_hint()
             return
 
         # Phase 1: pick category by number
@@ -187,9 +193,16 @@ class SparkGameApp(App):
             chat.complete_streaming_response(full)
             # Non-yes/no instructional response: don't count as a turn so
             # the player isn't penalized for asking the wrong format.
-            if full != self.NON_YESNO_REPLY:
+            counted = full != self.NON_YESNO_REPLY
+            if counted:
                 record_judge_turn(g, text, full)
             chat.update_footer(g)
+            # Write per-request telemetry whether or not the turn counted —
+            # the inference happened either way and the stats panel should
+            # reflect it.  Classify as "guess" if the sanitized reply is a
+            # Guess: line, else "question".
+            kind = "guess" if full.lower().startswith("guess:") else "question"
+            self._log_request(kind=kind, q_num=g.attempts)
         except Exception as e:
             chat.complete_streaming_response(f"[red]Model error: {e}[/red]")
             return
@@ -200,6 +213,70 @@ class SparkGameApp(App):
             chat.show_win(g, reward_tier(g))
         elif g.state == State.LOSE:
             chat.show_lose(g, reward_tier(g))
+
+    async def _handle_hint(self) -> None:
+        chat = self.query_one(ChatPanel)
+        g = self._game
+        if g.state != State.ASK_QUESTIONS:
+            chat.complete_streaming_response(
+                "Pick a category first — no game in progress."
+            )
+            return
+        # Hint costs 2.  Refuse if buying one would leave the player with
+        # no room to actually use the clue (i.e. attempts would reach or
+        # exceed the budget after spending).
+        if g.attempts + 2 >= MAX_QUESTIONS:
+            chat.complete_streaming_response(
+                f"Not enough questions left for a hint "
+                f"({MAX_QUESTIONS - g.attempts} remaining, hints cost 2)."
+            )
+            return
+
+        chat.add_user_message("/hint")
+        self._busy = True
+        try:
+            hint_text = await self._llm.hint(g.target, g.category)
+            chat.complete_streaming_response(
+                f"[i yellow]Hint (–2 questions):[/i yellow] {hint_text}"
+            )
+            record_hint(g, hint_text)
+            chat.update_footer(g)
+            self._log_request(kind="hint", q_num=g.attempts)
+        except Exception as e:
+            chat.complete_streaming_response(f"[red]Model error: {e}[/red]")
+            return
+        finally:
+            self._busy = False
+
+        if g.state == State.LOSE:
+            chat.show_lose(g, reward_tier(g))
+
+    def _log_request(self, kind: str, q_num: int) -> None:
+        """Append the latest LLM call's stats to the per-request log."""
+        s: StreamStats = self._llm.last_stats
+        # TPOT: mean ms per output token across decode.
+        tpot_ms: float | None = None
+        if s.ttlt_ms is not None and s.ttft_ms is not None and s.completion_tokens > 1:
+            decode_ms = s.ttlt_ms - s.ttft_ms
+            if decode_ms > 0:
+                # decode_ms covers (completion_tokens - 1) inter-token gaps + the
+                # last token's emit time; mean-ms-per-token is a fine summary.
+                tpot_ms = decode_ms / max(1, s.completion_tokens - 1)
+        append_request_log(
+            {
+                "ts": time.time(),
+                "q_num": q_num,
+                "kind": kind,
+                "ttft_ms": s.ttft_ms,
+                "tpot_ms": tpot_ms,
+                "itl_p95_ms": s.itl_p95_ms,
+                "ttlt_ms": s.ttlt_ms,
+                "prompt_tokens": s.prompt_tokens or None,
+                "completion_tokens": s.completion_tokens or None,
+                "input_tps": s.input_tps,
+                "output_tps": s.output_tps,
+            }
+        )
 
     NON_YESNO_REPLY = "I can only answer yes or no questions."
 

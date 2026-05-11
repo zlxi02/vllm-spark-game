@@ -3,6 +3,7 @@
 - Picks the secret target (one-shot, non-streaming, hot temp).
 - Judges player questions/guesses (streaming so the chat panel can render
   tokens as they arrive — key for the demo "spectator" effect).
+- Produces hints (one-shot, slightly warmer temp) for the /hint command.
 
 We pass `chat_template_kwargs={"enable_thinking": False}` via `extra_body`
 so Nemotron skips its CoT scaffolding and replies directly. Judging is
@@ -17,7 +18,13 @@ from dataclasses import dataclass, field
 
 from openai import AsyncOpenAI
 
-from .prompts import JUDGE_SYSTEM_PROMPT, judge_user_prompt, target_picker_prompt
+from .prompts import (
+    HINT_SYSTEM_PROMPT,
+    JUDGE_SYSTEM_PROMPT,
+    hint_user_prompt,
+    judge_user_prompt,
+    target_picker_prompt,
+)
 
 
 DEFAULT_BASE_URL = "http://localhost:8000/v1"
@@ -26,11 +33,35 @@ DEFAULT_MODEL = "nvidia/NVIDIA-Nemotron-3-Super-120B-A12B-NVFP4"
 
 @dataclass
 class StreamStats:
-    """Captured for the stats panel."""
-    ttft_ms: float | None = None       # time to first token
-    total_ms: float | None = None      # full response time
-    tokens: int = 0
-    tok_per_s: float | None = None
+    """Captured for the per-request telemetry log on the stats panel."""
+    # First/last-token timings (ms).
+    ttft_ms: float | None = None
+    total_ms: float | None = None        # alias of ttlt_ms; kept for back-compat
+    ttlt_ms: float | None = None
+    # Aggregate token throughput numbers.
+    tokens: int = 0                      # streamed-token count (chunks)
+    tok_per_s: float | None = None       # generation tok/s (decode phase)
+    # Token accounting from vLLM's `usage` field (streamed via
+    # stream_options={"include_usage": True}).
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    # Derived throughputs.
+    input_tps: float | None = None       # prompt_tokens / TTFT
+    output_tps: float | None = None      # completion_tokens / decode_secs
+    # Per-chunk arrival times (perf_counter seconds since request start)
+    # used to compute the inter-token-latency p95.
+    chunk_times: list[float] = field(default_factory=list)
+    itl_p95_ms: float | None = None
+
+
+def _p95(values: list[float]) -> float | None:
+    """Cheap p95 over a small list (no numpy)."""
+    if not values:
+        return None
+    sorted_vals = sorted(values)
+    # rank by ceil(0.95 * n) - 1 with a floor of 0.
+    idx = max(0, min(len(sorted_vals) - 1, int(round(0.95 * len(sorted_vals))) - 1))
+    return sorted_vals[idx]
 
 
 class LLM:
@@ -61,8 +92,10 @@ class LLM:
     async def judge(self, target: str, question: str, category: str = "") -> AsyncIterator[str]:
         """Stream the judge's reply token-by-token.
 
-        Yields chunks as they arrive. Updates self.last_stats with TTFT and
-        token count for the stats panel.
+        Yields chunks as they arrive. Populates self.last_stats with the
+        full per-request metric set (TTFT, TPOT, ITL p95, TTLT, prompt
+        / completion tokens, input / output tok/s) once the stream
+        completes.
         """
         self.last_stats = StreamStats()
         start = time.perf_counter()
@@ -82,26 +115,103 @@ class LLM:
             # because the distribution is too peaked. 0.2 is a good middle.
             temperature=0.2,
             stream=True,
+            stream_options={"include_usage": True},
             extra_body={"chat_template_kwargs": {"enable_thinking": False}},
         )
 
         token_count = 0
         async for chunk in stream:
-            delta = chunk.choices[0].delta.content if chunk.choices else None
+            # When `include_usage=True`, vLLM emits a final chunk that has
+            # no choices but does carry `usage`. Pick it up here.
+            usage = getattr(chunk, "usage", None)
+            if usage is not None:
+                self.last_stats.prompt_tokens = int(getattr(usage, "prompt_tokens", 0) or 0)
+                self.last_stats.completion_tokens = int(getattr(usage, "completion_tokens", 0) or 0)
+            if not chunk.choices:
+                continue
+            delta = chunk.choices[0].delta.content
             if delta is None:
                 continue
+            now = time.perf_counter()
             if first_token_at is None:
-                first_token_at = time.perf_counter()
+                first_token_at = now
                 self.last_stats.ttft_ms = (first_token_at - start) * 1000
+            self.last_stats.chunk_times.append(now - start)
             token_count += 1
             yield delta
 
         end = time.perf_counter()
-        self.last_stats.total_ms = (end - start) * 1000
+        total_ms = (end - start) * 1000
+        self.last_stats.total_ms = total_ms
+        self.last_stats.ttlt_ms = total_ms
         self.last_stats.tokens = token_count
-        gen_secs = (end - (first_token_at or end))
-        if gen_secs > 0 and token_count > 0:
-            self.last_stats.tok_per_s = token_count / gen_secs
+        decode_secs = end - (first_token_at or end)
+        if decode_secs > 0 and token_count > 0:
+            self.last_stats.tok_per_s = token_count / decode_secs
+
+        # Derived throughput numbers. Prefer the API-reported token counts
+        # (more accurate than chunk count for output, and the only source
+        # we have for prompt). Fall back to streamed count if usage was
+        # missing for some reason.
+        if self.last_stats.completion_tokens == 0:
+            self.last_stats.completion_tokens = token_count
+        if self.last_stats.ttft_ms and self.last_stats.ttft_ms > 0 and self.last_stats.prompt_tokens:
+            self.last_stats.input_tps = (
+                self.last_stats.prompt_tokens / (self.last_stats.ttft_ms / 1000.0)
+            )
+        if decode_secs > 0 and self.last_stats.completion_tokens:
+            self.last_stats.output_tps = self.last_stats.completion_tokens / decode_secs
+
+        # Inter-token gaps (decode-phase only). Skip the first entry which
+        # is the prefill-to-first-token interval (already TTFT).
+        ct = self.last_stats.chunk_times
+        if len(ct) >= 2:
+            gaps_ms = [(ct[i] - ct[i - 1]) * 1000 for i in range(1, len(ct))]
+            self.last_stats.itl_p95_ms = _p95(gaps_ms)
+
+    async def hint(self, target: str, category: str) -> str:
+        """One-shot vague clue about the secret. Non-streaming.
+
+        Costs the player 2 questions in the game-state accounting (see
+        `game.record_hint`).  Slightly warmer temperature than judging
+        because we want varied phrasings across multiple hint uses, and
+        a small max_tokens cap so it stays a single sentence.
+        """
+        self.last_stats = StreamStats()
+        start = time.perf_counter()
+        resp = await self._client.chat.completions.create(
+            model=self.model,
+            messages=[
+                {"role": "system", "content": HINT_SYSTEM_PROMPT},
+                {"role": "user", "content": hint_user_prompt(target, category)},
+            ],
+            max_tokens=80,
+            temperature=0.7,
+            extra_body={"chat_template_kwargs": {"enable_thinking": False}},
+        )
+        end = time.perf_counter()
+        text = (resp.choices[0].message.content or "").strip()
+        # Defensive cleanup: strip stray quotes / "Hint:" prefixes that
+        # the model sometimes adds despite the system prompt.
+        for prefix in ("Hint:", "hint:", "HINT:", "Clue:", "clue:"):
+            if text.startswith(prefix):
+                text = text[len(prefix):].lstrip()
+        text = text.strip(' "\'')
+
+        # Populate last_stats so the request log shows the hint inference
+        # alongside ordinary questions.  No TTFT (non-streaming).
+        total_ms = (end - start) * 1000
+        self.last_stats.total_ms = total_ms
+        self.last_stats.ttlt_ms = total_ms
+        usage = getattr(resp, "usage", None)
+        if usage is not None:
+            self.last_stats.prompt_tokens = int(getattr(usage, "prompt_tokens", 0) or 0)
+            self.last_stats.completion_tokens = int(getattr(usage, "completion_tokens", 0) or 0)
+        if self.last_stats.completion_tokens and total_ms > 0:
+            self.last_stats.output_tps = (
+                self.last_stats.completion_tokens / (total_ms / 1000.0)
+            )
+        return text
 
     async def warmup(self) -> None:
         """Fire a tiny request to trigger Inductor JIT compile + warm cache."""

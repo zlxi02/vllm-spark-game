@@ -1147,39 +1147,6 @@ TECH_COMPANY_FACTS: dict[str, dict] = {
             'Positioned as an inference-only competitor to Nvidia for LLMs.',
         ],
     },
-    'AWS': {
-        'summary': "Amazon Web Services, the world's largest public cloud provider, offering compute, storage, databases, AI, and a vast catalog of managed services to enterprises and startups globally. A division of Amazon (AMZN), not separately publicly traded.",
-        'founded': '2006',
-        'hq': 'Seattle, Washington, USA',
-        'public': False,
-        'ticker': None,
-        'industry': 'Cloud computing',
-        'history': "AWS launched publicly in 2006 with S3 and EC2 after several years of internal development inside Amazon. Andy Jassy led AWS for most of its history. It pioneered the IaaS-then-PaaS public-cloud model and grew into the dominant infrastructure provider, generating the majority of Amazon's operating profit. The 2024 transition to Matt Garman as CEO followed Adam Selipsky's tenure. AWS has invested heavily in custom silicon (Graviton, Trainium, Inferentia) and a deep partnership with Anthropic.",
-        'founders': [
-            {
-                'name': 'Amazon (corporate parent)',
-                'background': 'AWS is a subsidiary of Amazon.com, founded by Jeff Bezos in 1994. It does not have separate founders, but its early architects included Andy Jassy (later AWS and Amazon CEO), Werner Vogels, and engineers like Benjamin Black and Chris Pinkham who proposed the original infrastructure-as-a-service ideas in 2003-2004.',
-                'role': 'Subsidiary of Amazon',
-            },
-            {
-                'name': 'Andy Jassy',
-                'background': "Born in Scarsdale, NY in 1968, Jassy graduated from Harvard and Harvard Business School and joined Amazon in 1997. He led AWS from its founding in 2003-2006 until 2021, when he became CEO of Amazon. He is widely credited as the architect of AWS's strategy.",
-                'role': 'Founding leader',
-            },
-        ],
-        'leadership': 'Matt Garman is CEO since June 2024. Werner Vogels is CTO of Amazon and the public engineering face of AWS. Andy Jassy oversees AWS as Amazon CEO. Adam Selipsky transitioned out of the AWS CEO role in 2024.',
-        'products': "AWS offers more than 200 services across compute (EC2, Lambda, ECS, EKS, Fargate), storage (S3, EBS, Glacier), databases (RDS, DynamoDB, Aurora, Redshift), networking (VPC, Route 53), machine learning (SageMaker, Bedrock), AI hardware (Trainium, Inferentia, plus Nvidia GPUs), security (IAM, GuardDuty, Security Hub), and developer tools. Amazon Bedrock provides API access to foundation models from Anthropic, Meta, Mistral, Cohere, AI21, and Amazon's own Nova family. AWS also runs custom Arm-based Graviton CPUs powering many EC2 instances.",
-        'recent': "AWS made huge investments in AI infrastructure in 2024-2025, including the Project Rainier supercomputer cluster co-built with Anthropic (Trainium2-based) and Trainium3 chips announced for 2026. Amazon's investment in Anthropic reached up to $8B. Bedrock added Claude 3.5/3.7/4 models, Nova Pro/Premier/Sonic, Stable Diffusion successors, and Mistral models. AWS announced a new generation of Graviton4 servers and accelerated GPU instance availability. Matt Garman became CEO in mid-2024. Multiple major enterprises announced multi-year AWS commitments including Apple, Lockheed Martin, and others. Amazon disclosed substantially higher capex in 2025 (well above $100B/year) driven by AWS AI buildout.",
-        'key_facts': [
-            'Largest public cloud provider with ~30% global market share.',
-            "Generates the majority of Amazon's operating income.",
-            'Operates 30+ regions and 100+ availability zones globally.',
-            'Designs custom chips including Graviton (CPU), Trainium (training), Inferentia (inference).',
-            "Anthropic's primary cloud and training partner.",
-            'Andy Jassy founded AWS and became Amazon CEO in 2021.',
-            'Headquartered in Seattle with major engineering hubs in Vancouver, Dublin, Cape Town, and Boston.',
-        ],
-    },
     'Cloudflare': {
         'summary': 'Internet-infrastructure company providing CDN, DDoS protection, edge compute, DNS, zero-trust security, and developer-platform products to a large share of the public internet.',
         'founded': '2009',
@@ -3454,6 +3421,43 @@ def judge_user_prompt(target: str, question: str, category: str = "") -> str:
         "consult the [DETAILS] paragraphs. If neither block addresses the "
         "question, you may use general knowledge but say 'I don't know' if "
         "uncertain about a specific fact."
+    )
+
+
+# ── /hint command ────────────────────────────────────────────────────────
+
+HINT_SYSTEM_PROMPT = (
+    "You are giving the player ONE vague clue about a secret they're trying "
+    "to guess in a 20 Questions game.\n\n"
+    "RULES (strict):\n"
+    "  1. NEVER name or spell the secret. Don't paraphrase its name "
+    "(e.g. for 'Apple' don't say 'apple', 'apples', 'app1e').\n"
+    "  2. Don't quote or echo lines from the [FACTS] block verbatim — "
+    "rephrase obliquely.\n"
+    "  3. Output ONE short sentence (≤ 25 words). No 'Hint:' prefix. "
+    "No bullet points. No multiple sentences.\n"
+    "  4. Be evocative but uncertain — point at a category, an era, a vibe, "
+    "or a single non-obvious property. Avoid the most famous identifying "
+    "fact unless the secret is genuinely obscure.\n"
+    "  5. If the secret is well-known, lean cryptic; if it's obscure, lean "
+    "informative.\n"
+)
+
+
+def hint_user_prompt(target: str, category: str = "") -> str:
+    """Compose the per-hint prompt.
+
+    Includes the structured facts block so the model can pull a vague,
+    well-grounded clue rather than improvising — but the system prompt
+    forbids verbatim quoting.
+    """
+    facts_block = _format_facts_block(target, category)
+    cat_block = f"\n[CATEGORY] {category}" if category else ""
+    return (
+        f"[SECRET = {target}]  (do not name or spell)"
+        f"{cat_block}"
+        f"{facts_block}"
+        "\nGive the player one vague clue sentence about this secret."
     )
 
 
