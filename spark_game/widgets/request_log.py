@@ -78,7 +78,12 @@ class RequestLogPanel(Widget):
             return
         # Shallow copy; entries are dicts of primitives.
         self._entries = list(entries)
-        self.refresh()
+        # `layout=True` is critical: each entry is 4 lines, so adding/
+        # removing entries changes the widget's natural height.  Without
+        # it Textual reuses the height from the first render (often
+        # just 1 line of "no requests yet") and clips subsequent
+        # content.
+        self.refresh(layout=True)
 
     def render(self) -> Text:
         if not self._entries:
