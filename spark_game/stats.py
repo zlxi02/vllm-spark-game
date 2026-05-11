@@ -406,26 +406,37 @@ class RequestLogTail:
         self._entries: deque[dict] = deque(maxlen=max_entries)
         self._offset: int = 0
         self._inode: int | None = None
-        # Seed: if the file exists at startup, read it all so the panel
-        # populates immediately with the most-recent history.  The deque
-        # cap keeps memory bounded even if the file is huge.  After the
-        # initial read we tail from end-of-file.
+        # Seed: if the file exists at startup, replay it so the panel
+        # populates immediately with whatever the most-recent game has
+        # written.  `_ingest_lines` honors `game_start` sentinels by
+        # clearing the deque, so we naturally land on just the current
+        # game's entries.  After the initial read we tail from EOF.
         if self._path.exists():
             try:
                 with self._path.open("r", encoding="utf-8") as f:
-                    for line in f:
-                        line = line.strip()
-                        if not line:
-                            continue
-                        try:
-                            self._entries.append(json.loads(line))
-                        except json.JSONDecodeError:
-                            continue
+                    self._ingest_lines(f.read())
                 st = self._path.stat()
                 self._offset = st.st_size
                 self._inode = st.st_ino
             except OSError:
                 pass
+
+    def _ingest_lines(self, text: str) -> None:
+        """Parse JSONL chunk, applying `game_start` resets along the way."""
+        for line in text.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                entry = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if entry.get("kind") == "game_start":
+                # Boundary marker: clear the visible buffer, don't show
+                # the sentinel itself.
+                self._entries.clear()
+                continue
+            self._entries.append(entry)
 
     @property
     def entries(self) -> list[dict]:
@@ -461,12 +472,5 @@ class RequestLogTail:
         except OSError:
             return self.entries
 
-        for line in new_text.splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                self._entries.append(json.loads(line))
-            except json.JSONDecodeError:
-                continue
+        self._ingest_lines(new_text)
         return self.entries

@@ -24,7 +24,7 @@ from textual.widgets import Footer, Header, Input
 
 from .game import (
     GameState, MAX_QUESTIONS, State, append_request_log, give_up,
-    record_hint, record_judge_turn, reset, reward_tier,
+    log_game_start, record_hint, record_judge_turn, reset, reward_tier,
 )
 from .llm import LLM, StreamStats
 from .prompts import CATEGORIES, pick_animal, pick_food, pick_tech_company
@@ -71,6 +71,9 @@ class SparkGameApp(App):
         asyncio.create_task(self._llm.warmup())
         chat = self.query_one(ChatPanel)
         chat.show_intro()
+        # Mark a fresh game boundary so the stats panel resets its
+        # recent-requests list from any prior session.
+        log_game_start()
 
     # ── Bindings ───────────────────────────────────────────────────────────
 
@@ -79,6 +82,7 @@ class SparkGameApp(App):
         chat = self.query_one(ChatPanel)
         chat.hide_reward_banner()
         chat.show_intro()
+        log_game_start()
 
     async def action_quit(self) -> None:
         await self._teardown()

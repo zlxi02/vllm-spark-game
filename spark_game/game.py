@@ -154,9 +154,12 @@ def append_request_log(entry: dict[str, Any]) -> None:
     """Append a single per-request telemetry entry to the JSONL log.
 
     Schema (all numeric fields may be None if not measured):
-        ts, q_num, kind ('question'|'hint'|'guess'), ttft_ms, tpot_ms,
-        itl_p95_ms, ttlt_ms, prompt_tokens, completion_tokens,
-        input_tps, output_tps.
+        ts, q_num, kind ('question'|'hint'|'guess'|'game_start'),
+        question, response, ttft_ms, tpot_ms, itl_p95_ms, ttlt_ms,
+        prompt_tokens, completion_tokens, input_tps, output_tps.
+
+    `kind == "game_start"` is a sentinel marker the stats panel uses
+    to reset its display between games.
 
     Best-effort: any error (disk full, permission, etc.) is swallowed
     so a telemetry hiccup never kills the game.
@@ -168,3 +171,13 @@ def append_request_log(entry: dict[str, Any]) -> None:
             f.write(line)
     except OSError:
         pass
+
+
+def log_game_start() -> None:
+    """Write a `game_start` sentinel to the request log.
+
+    The stats panel watches for these and clears its visible request
+    list whenever it sees one — so a new game starts the panel fresh.
+    The file itself stays a complete append-only history across games.
+    """
+    append_request_log({"ts": time.time(), "kind": "game_start"})
