@@ -66,7 +66,7 @@ class ChatPanel(Widget):
     def show_intro(self) -> None:
         log = self.query_one("#transcript", RichLog)
         log.clear()
-        log.write("[b cyan]🦞 Welcome to 20 Questions on the DGX Spark.[/b cyan]")
+        log.write("[b cyan]Welcome to 20 Questions with vLLM.[/b cyan]")
         log.write("")
         log.write("I'll think of a [b]secret[/b] from a category you pick.")
         log.write("You ask up to [b]20 yes/no questions[/b] and try to guess it.")
@@ -136,8 +136,8 @@ class ChatPanel(Widget):
         self._show_reward_banner(
             tier,
             f"YOU WIN — {tier.label.upper()}",
-            f"Show this to staff for: [b]{tier.swag}[/b]\n"
-            f"\nCode: [b on black] {g.reward_code} [/b on black]",
+            f"You earned: [b]{tier.swag}[/b]\n"
+            f"\n[dim]Show this screen to any Inferact employee to claim.[/dim]",
         )
         self.query_one("#footer", Static).update("Press [b]Ctrl-N[/b] for a new game.")
         self._disable_input()
@@ -150,7 +150,7 @@ class ChatPanel(Widget):
             tier,
             "NICE TRY",
             f"Consolation prize: [b]{tier.swag}[/b]\n"
-            f"\nCode: [b on black] {g.reward_code} [/b on black]",
+            f"\n[dim]Show this screen to any Inferact employee to claim.[/dim]",
         )
         self.query_one("#footer", Static).update("Press [b]Ctrl-N[/b] for a new game.")
         self._disable_input()
