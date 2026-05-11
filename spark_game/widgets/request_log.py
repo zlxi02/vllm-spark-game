@@ -96,9 +96,11 @@ class RequestLogPanel(Widget):
         text = Text(no_wrap=True)
         # Render oldest-first so the newest sits at the bottom; users
         # scan top-down and the most recent is what they care about.
+        # A blank line between entries keeps the 4-line blocks visually
+        # separate so spectators can parse the panel at a glance.
         for i, e in enumerate(self._entries):
             if i > 0:
-                text.append("\n")
+                text.append("\n\n")
             self._render_entry(text, e)
         return text
 
@@ -125,12 +127,15 @@ class RequestLogPanel(Widget):
         text.append(f"  · {_fmt_ms(ttlt_ms)}", style="grey70")
         text.append("\n")
 
-        # Line 2: the actual exchange. Truncate so a long hint or
-        # rambly question doesn't blow up the row height.
+        # Line 2: the actual exchange.  Fixed yellow for the input and
+        # bright_white for the response keeps Q and A visually
+        # distinct regardless of `kind` (hint rows in particular had
+        # yellow Q + bright_yellow A, which read as one blob).
+        # Truncate so a long hint doesn't blow up the row height.
         text.append("   ")
         text.append(f"“{_truncate(question, 50)}”", style="yellow")
         text.append("  →  ", style="grey39")
-        text.append(f"“{_truncate(response, 60)}”", style=kind_style)
+        text.append(f"“{_truncate(response, 60)}”", style="bold bright_white")
         text.append("\n")
 
         # Line 3: latency breakdown
