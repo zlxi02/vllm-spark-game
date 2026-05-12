@@ -161,3 +161,18 @@ class RequestLogPanel(Widget):
             f"out {_fmt_tokens(completion_tokens)} @ {_fmt_tps(output_tps)}",
             style="green",
         )
+
+        # Optional line 5: prefix-cache hit rate, shown on asker rows
+        # where multi-turn history reuse is the natural story.  Other
+        # rows include it too if present — it's useful telemetry — but
+        # the asker is where it's most visually motivated.
+        cache_hit_pct = e.get("cache_hit_pct")
+        cached_tokens = e.get("cached_tokens")
+        if cache_hit_pct is not None and cached_tokens:
+            text.append("\n   ")
+            text.append(
+                f"prefix-cache {cache_hit_pct:5.1f}%  "
+                f"({_fmt_tokens(cached_tokens)} / "
+                f"{_fmt_tokens(prompt_tokens)} reused)",
+                style="bright_magenta",
+            )

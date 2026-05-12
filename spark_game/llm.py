@@ -45,6 +45,11 @@ class StreamStats:
     # stream_options={"include_usage": True}).
     prompt_tokens: int = 0
     completion_tokens: int = 0
+    # `cached_tokens` is the count of prompt tokens served from the
+    # prefix cache (requires `--enable-prefix-caching` on vLLM).  Comes
+    # from `usage.prompt_tokens_details.cached_tokens`.  Stays 0 when
+    # prefix caching is off.
+    cached_tokens: int = 0
     # Derived throughputs.
     input_tps: float | None = None       # prompt_tokens / TTFT
     output_tps: float | None = None      # completion_tokens / decode_secs
@@ -62,6 +67,23 @@ def _p95(values: list[float]) -> float | None:
     # rank by ceil(0.95 * n) - 1 with a floor of 0.
     idx = max(0, min(len(sorted_vals) - 1, int(round(0.95 * len(sorted_vals))) - 1))
     return sorted_vals[idx]
+
+
+def _absorb_usage(stats: StreamStats, usage) -> None:
+    """Pull prompt/completion/cached token counts off a usage object.
+
+    Safe to call on any chunk where `usage` is None (no-op) — vLLM
+    only emits usage on the final chunk when stream_options.include_usage
+    is set.  `prompt_tokens_details.cached_tokens` requires
+    --enable-prefix-caching on the server; absent that, it stays 0.
+    """
+    if usage is None:
+        return
+    stats.prompt_tokens = int(getattr(usage, "prompt_tokens", 0) or 0)
+    stats.completion_tokens = int(getattr(usage, "completion_tokens", 0) or 0)
+    details = getattr(usage, "prompt_tokens_details", None)
+    if details is not None:
+        stats.cached_tokens = int(getattr(details, "cached_tokens", 0) or 0)
 
 
 class LLM:
@@ -123,10 +145,7 @@ class LLM:
         async for chunk in stream:
             # When `include_usage=True`, vLLM emits a final chunk that has
             # no choices but does carry `usage`. Pick it up here.
-            usage = getattr(chunk, "usage", None)
-            if usage is not None:
-                self.last_stats.prompt_tokens = int(getattr(usage, "prompt_tokens", 0) or 0)
-                self.last_stats.completion_tokens = int(getattr(usage, "completion_tokens", 0) or 0)
+            _absorb_usage(self.last_stats, getattr(chunk, "usage", None))
             if not chunk.choices:
                 continue
             delta = chunk.choices[0].delta.content
@@ -207,10 +226,7 @@ class LLM:
 
         token_count = 0
         async for chunk in stream:
-            usage = getattr(chunk, "usage", None)
-            if usage is not None:
-                self.last_stats.prompt_tokens = int(getattr(usage, "prompt_tokens", 0) or 0)
-                self.last_stats.completion_tokens = int(getattr(usage, "completion_tokens", 0) or 0)
+            _absorb_usage(self.last_stats, getattr(chunk, "usage", None))
             if not chunk.choices:
                 continue
             delta = chunk.choices[0].delta.content
@@ -313,10 +329,7 @@ class LLM:
 
         token_count = 0
         async for chunk in stream:
-            usage = getattr(chunk, "usage", None)
-            if usage is not None:
-                self.last_stats.prompt_tokens = int(getattr(usage, "prompt_tokens", 0) or 0)
-                self.last_stats.completion_tokens = int(getattr(usage, "completion_tokens", 0) or 0)
+            _absorb_usage(self.last_stats, getattr(chunk, "usage", None))
             if not chunk.choices:
                 continue
             delta = chunk.choices[0].delta.content

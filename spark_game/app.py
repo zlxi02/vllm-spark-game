@@ -323,6 +323,12 @@ class SparkGameApp(App):
                 # decode_ms covers (completion_tokens - 1) inter-token gaps + the
                 # last token's emit time; mean-ms-per-token is a fine summary.
                 tpot_ms = decode_ms / max(1, s.completion_tokens - 1)
+        # Prefix-cache hit rate: only meaningful when prefix caching
+        # is enabled on the vLLM server.  Reported per-request via
+        # `usage.prompt_tokens_details.cached_tokens`.
+        cache_hit_pct: float | None = None
+        if s.prompt_tokens:
+            cache_hit_pct = (s.cached_tokens / s.prompt_tokens) * 100.0
         append_request_log(
             {
                 "ts": time.time(),
@@ -336,6 +342,8 @@ class SparkGameApp(App):
                 "ttlt_ms": s.ttlt_ms,
                 "prompt_tokens": s.prompt_tokens or None,
                 "completion_tokens": s.completion_tokens or None,
+                "cached_tokens": s.cached_tokens or None,
+                "cache_hit_pct": cache_hit_pct,
                 "input_tps": s.input_tps,
                 "output_tps": s.output_tps,
             }
@@ -401,21 +409,100 @@ class SparkGameApp(App):
         # Fallback — couldn't classify; return original text trimmed
         return s.rstrip(". ") or "I don't know"
 
+    AUTO_RESTART_DELAY_SEC: float = 5.0
+
+    async def _auto_start_new_game(self) -> bool:
+        """Auto-mode: reset state, pick a random category, commit a target.
+
+        Mirrors what `action_new_game` + a player picking a category
+        would do, but headless — no human input required.  Returns
+        True on success, False if auto-run was cancelled mid-flow
+        or the picker errored.
+        """
+        chat = self.query_one(ChatPanel)
+        self._game = reset()
+        chat.hide_reward_banner()
+        chat.show_intro()
+        log_game_start()
+
+        # Brief pause so the intro is visible to spectators before the
+        # auto-picker fires.
+        await asyncio.sleep(0.6)
+        if not self._auto_running:
+            return False
+
+        # Random category from the curated list.
+        n = random.randint(1, len(CATEGORIES))
+        category, hint = CATEGORIES[n - 1]
+        self._game.category = category
+        self._game.state = State.COMMIT_TARGET
+        chat.add_user_message(f"{n} ({category})")
+        chat.show_committing(category)
+
+        try:
+            if category == "Tech Company":
+                target = pick_tech_company()
+            elif category == "Animal":
+                target = pick_animal()
+            elif category == "Food":
+                target = pick_food()
+            else:
+                target = await self._llm.pick_target(category, hint)
+        except Exception as e:
+            chat.complete_streaming_response(f"[red]Auto pick error: {e}[/red]")
+            return False
+        if not target:
+            chat.complete_streaming_response(
+                "[red]Auto pick returned an empty target — stopping.[/red]"
+            )
+            return False
+
+        self._game.target = target
+        self._game.state = State.ASK_QUESTIONS
+        chat.show_target_committed(category)
+        return True
+
     async def _auto_run_loop(self) -> None:
         """Drive the asker agent: type a question, submit, repeat.
 
-        Runs until `self._auto_running` becomes False or the game ends.
-        Cooperative cancellation only — checks the flag between turns
-        and inside the typing animation, so a Ctrl-A press never leaves
-        the inference layer in an inconsistent state.
+        Runs until `self._auto_running` becomes False.  At the end of
+        a game (WIN/LOSE) we pause AUTO_RESTART_DELAY_SEC then start a
+        fresh game with a random category — so auto-mode becomes a
+        self-sustaining demo loop.  Cooperative cancellation only:
+        every wait checkpoint and every chunk/char checks the flag, so
+        Ctrl-A always lands cleanly between operations.
         """
         try:
             input_widget = self.query_one("#input", Input)
             chat = self.query_one(ChatPanel)
             while self._auto_running:
                 g = self._game
-                if g.state != State.ASK_QUESTIONS or not g.is_active:
-                    break
+
+                # Game ended — auto-restart after a short delay.
+                if g.is_terminal:
+                    chat.complete_streaming_response(
+                        f"[dim italic]Auto-restarting in "
+                        f"{int(self.AUTO_RESTART_DELAY_SEC)} s — "
+                        f"Ctrl-A to stop.[/]"
+                    )
+                    # Sleep in small slices so Ctrl-A is responsive.
+                    slices = int(self.AUTO_RESTART_DELAY_SEC / 0.1)
+                    for _ in range(slices):
+                        if not self._auto_running:
+                            break
+                        await asyncio.sleep(0.1)
+                    if not self._auto_running:
+                        break
+                    if not await self._auto_start_new_game():
+                        break
+                    continue
+
+                # Not yet in ASK_QUESTIONS (e.g. mid-COMMIT_TARGET) —
+                # wait a tick and re-check.
+                if g.state != State.ASK_QUESTIONS:
+                    await asyncio.sleep(0.2)
+                    continue
+
                 # Wait for any in-flight inference (e.g. user just
                 # submitted a question manually) to settle before we
                 # start typing the next one.
