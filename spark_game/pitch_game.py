@@ -22,7 +22,12 @@ from typing import Any
 # The redemption log gets entries from BOTH games — each row carries a
 # `game=` field so staff can filter.
 from .game import REDEMPTION_LOG, make_redemption_code
-from .prompts import LOSE_TIER, RewardTier
+from .prompts import (
+    LOSE_TIER,
+    PITCH_MAX_SCORE,
+    RewardTier,
+    pitch_tier_for_score,
+)
 
 
 MAX_PITCH_TURNS: int = 8
@@ -48,6 +53,11 @@ class PitchTurn:
 class PitchGameState:
     state: PitchState = PitchState.INTRO
     turns: list[PitchTurn] = field(default_factory=list)
+    # Convinced meter, range [0, PITCH_MAX_SCORE].  Updated each turn
+    # by the per-turn SCORE delta from the keeper's judge call; tier
+    # at game-end is determined from this value via
+    # `pitch_tier_for_score`.
+    score: int = 0
     started_at: float = field(default_factory=time.time)
     ended_at: float | None = None
     # Set when the game ends (AWARDED or CONCEDED).
@@ -67,6 +77,11 @@ class PitchGameState:
     def is_active(self) -> bool:
         return self.state in (PitchState.INTRO, PitchState.NEGOTIATING, PitchState.VERDICT)
 
+    @property
+    def current_tier(self) -> RewardTier:
+        """The tier the player would receive if the game ended now."""
+        return pitch_tier_for_score(self.score)
+
 
 def reset() -> PitchGameState:
     """Brand-new game, ready for the player's opening pitch."""
@@ -77,6 +92,16 @@ def record_pitch_turn(g: PitchGameState, user_msg: str, judge_reply: str) -> Non
     """Append one negotiation turn.  Caller decides what to do when
     the turn count reaches MAX_PITCH_TURNS (typically: auto-verdict)."""
     g.turns.append(PitchTurn(user=user_msg, judge=judge_reply))
+
+
+def apply_score_delta(g: PitchGameState, delta: int) -> int:
+    """Update g.score by delta, clamped to [0, PITCH_MAX_SCORE].
+
+    Returns the new score.  Caller is responsible for checking
+    end-of-game conditions (score == PITCH_MAX_SCORE -> auto-award).
+    """
+    g.score = max(0, min(PITCH_MAX_SCORE, g.score + int(delta)))
+    return g.score
 
 
 def record_verdict(g: PitchGameState, tier: RewardTier, reason: str) -> None:

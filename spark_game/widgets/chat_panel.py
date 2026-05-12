@@ -9,7 +9,15 @@ from textual.widget import Widget
 from textual.widgets import Input, Label, RichLog, Static
 
 from ..game import GameState, MAX_QUESTIONS, State
-from ..prompts import CATEGORIES, RewardTier
+from ..prompts import (
+    CATEGORIES,
+    PITCH_HAT_THRESHOLD,
+    PITCH_MAX_SCORE,
+    PITCH_STICKER_THRESHOLD,
+    RewardTier,
+    pitch_tier_for_score,
+    pitch_tier_next_threshold,
+)
 
 
 class ChatPanel(Widget):
@@ -52,11 +60,20 @@ class ChatPanel(Widget):
         content-align: center middle;
         display: none;
     }
+    ChatPanel #pitch-bar {
+        height: 3;
+        margin-top: 1;
+        padding: 0 1;
+        background: $boost;
+        border: round $primary 30%;
+        display: none;
+    }
     """
 
     def compose(self) -> ComposeResult:
         yield RichLog(highlight=True, markup=True, id="transcript", wrap=True)
         yield Static("", id="reward-banner")
+        yield Static("", id="pitch-bar")
         yield Static("Press [b]Ctrl-N[/b] to start a new game", id="footer")
         yield Input(placeholder="Type a yes/no question, or guess the secret…",
                     id="input", disabled=True)
@@ -168,20 +185,95 @@ class ChatPanel(Widget):
         log.write("")
         log.write("You walk up to the merch table.  The keeper looks tired.")
         log.write("Your job: [b]convince them you deserve swag[/b]  "
-                  "(tote · mug · hat · sticker).")
+                  "— sticker, hat, or the prize [b cyan]water bottle[/b cyan].")
         log.write("")
-        log.write("You have up to [b]8 negotiation turns[/b].  At any point:")
-        log.write("  • Type [b yellow]/verdict[/b yellow] to call for a "
-                  "decision now.")
-        log.write("  • Type [b yellow]/giveup[/b yellow] to concede "
-                  "(consolation sticker).")
+        log.write(f"Every line nudges the keeper's mood (the bar below).")
+        log.write(f"  • [blue]≥ {PITCH_STICKER_THRESHOLD}[/blue]  unlocks a [b]sticker[/b]")
+        log.write(f"  • [cyan]≥ {PITCH_HAT_THRESHOLD}[/cyan]  unlocks a [b]hat[/b]")
+        log.write(f"  • [b bright_cyan]= {PITCH_MAX_SCORE}[/b bright_cyan]  auto-awards the [b]water bottle[/b]")
         log.write("")
-        log.write("[dim]Press Enter on any message to make your pitch.[/dim]")
+        log.write("Type [b yellow]/verdict[/b yellow] to stop and take the current tier, "
+                  "or [b yellow]/giveup[/b yellow] for the consolation sticker.")
         log.write("")
         self.query_one("#footer", Static).update(
             "Turn [b]1[/b] / 8    |    /verdict to end early  ·  /giveup to concede"
         )
+        self.show_pitch_bar(0)
         self._enable_input("Make your case…")
+
+    # ── Pitch-game mood bar ───────────────────────────────────────────
+
+    _PITCH_BAR_WIDTH: int = 40
+
+    def show_pitch_bar(self, score: int = 0) -> None:
+        """Reveal the keeper-mood bar and render the current score."""
+        self.query_one("#pitch-bar", Static).display = True
+        self.update_pitch_bar(score)
+
+    def hide_pitch_bar(self) -> None:
+        self.query_one("#pitch-bar", Static).display = False
+
+    def update_pitch_bar(self, score: int) -> None:
+        """Re-render the ASCII mood bar for `score` in [0, PITCH_MAX_SCORE].
+
+        Layout (1 widget, 3 lines tall):
+            Keeper mood:  ████████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  42 / 100
+                          ↑sticker(33)        ↑hat(66)       ↑water(100)
+            Currently: STICKER  ·  24 more to unlock HAT
+        """
+        score = max(0, min(PITCH_MAX_SCORE, int(score)))
+        w = self._PITCH_BAR_WIDTH
+        filled = round(w * score / PITCH_MAX_SCORE)
+
+        # Compute marker positions on the same column scale as the bar.
+        sticker_col = round(w * PITCH_STICKER_THRESHOLD / PITCH_MAX_SCORE)
+        hat_col = round(w * PITCH_HAT_THRESHOLD / PITCH_MAX_SCORE)
+
+        # Bar fill, colored by current tier (cyan as it rises through
+        # the tiers).  Use Rich markup; the widget has markup=True via
+        # Static default.
+        cur_tier = pitch_tier_for_score(score)
+        if cur_tier.code_prefix == "WATER":
+            fill_color = "bright_cyan"
+        elif cur_tier.code_prefix == "HAT":
+            fill_color = "cyan"
+        elif cur_tier.code_prefix == "STICKER":
+            fill_color = "blue"
+        else:
+            fill_color = "grey50"
+        bar = (
+            f"[{fill_color}]"
+            + ("█" * filled)
+            + "[/]"
+            + ("░" * (w - filled))
+        )
+
+        # Tick row aligned with the bar's columns.
+        tick_chars = [" "] * w
+        if 0 <= sticker_col < w:
+            tick_chars[sticker_col] = "│"
+        if 0 <= hat_col < w:
+            tick_chars[hat_col] = "│"
+        if 0 <= w - 1 < w:
+            tick_chars[w - 1] = "│"
+        ticks = "[dim]" + "".join(tick_chars) + "[/]"
+
+        nxt = pitch_tier_next_threshold(score)
+        tier_color = cur_tier.color
+        if nxt is None:
+            sub = f"[b {tier_color}]MAX — water bottle unlocked![/]"
+        else:
+            need, target = nxt
+            sub = (
+                f"Currently: [b {tier_color}]{cur_tier.swag.upper()}[/]   ·   "
+                f"[dim]{need} more to unlock {target.swag}[/]"
+            )
+
+        self.query_one("#pitch-bar", Static).update(
+            f"Keeper mood   {bar}  [b]{score:3d}[/] / {PITCH_MAX_SCORE}\n"
+            f"              {ticks}\n"
+            f"              {sub}"
+        )
 
     def update_pitch_footer(self, turn_count: int, max_turns: int) -> None:
         """Refresh the pitch-game footer counter between turns."""

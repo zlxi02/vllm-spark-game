@@ -27,13 +27,20 @@ from .pitch_game import (
     MAX_PITCH_TURNS,
     PitchGameState,
     PitchState,
+    apply_score_delta,
     concede,
     record_pitch_turn,
     record_verdict,
     reset,
 )
 from .pitch_player import PitchAutoPitcher
-from .prompts import LOSE_TIER, parse_pitch_verdict
+from .prompts import (
+    LOSE_TIER,
+    PITCH_MAX_SCORE,
+    WATER_BOTTLE_TIER,
+    parse_pitch_judge_reply,
+    pitch_tier_for_score,
+)
 from .widgets.chat_panel import ChatPanel
 
 
@@ -169,7 +176,7 @@ class PitchGameApp(App):
     # ── Game-flow helpers ──────────────────────────────────────────────────
 
     async def _handle_negotiation_turn(self, text: str) -> None:
-        """Player makes a pitch line; judge replies in character."""
+        """Player makes a pitch line; judge replies + emits a SCORE delta."""
         chat = self.query_one(ChatPanel)
         g = self._game
         chat.add_user_message(text)
@@ -178,15 +185,18 @@ class PitchGameApp(App):
             buf = ""
             async for chunk in self._llm.pitch_judge_stream(g.turns, text):
                 buf += chunk
-            reply = (buf.strip() or "I'm listening.").strip('"\'')
+            # Parse out the hidden SCORE line; the player only sees the reply.
+            delta, reply = parse_pitch_judge_reply(buf)
             chat.complete_streaming_response(reply)
             record_pitch_turn(g, text, reply)
+            new_score = apply_score_delta(g, delta)
+            chat.update_pitch_bar(new_score)
             chat.update_pitch_footer(g.turn_count, MAX_PITCH_TURNS)
             self._log_request(
                 kind="pitch_judge",
                 turn=g.turn_count,
                 player=text,
-                response=reply,
+                response=f"[{delta:+d}] {reply}"[:200],
             )
         except Exception as e:
             chat.complete_streaming_response(f"[red]Keeper error: {e}[/red]")
@@ -195,13 +205,20 @@ class PitchGameApp(App):
         finally:
             self._busy = False
 
-        # If we just hit the turn cap, auto-render the verdict.
-        if g.turn_count >= MAX_PITCH_TURNS:
-            await self._handle_verdict()
+        # End-of-game checks: max bar → auto-award water bottle.
+        # Turn cap → take whatever tier the score lands in.
+        if g.score >= PITCH_MAX_SCORE:
+            await self._finalize_award(
+                f"The keeper's mood maxed out at {g.score}/100 — "
+                "you've earned the water bottle."
+            )
+        elif g.turn_count >= MAX_PITCH_TURNS:
+            await self._finalize_award(
+                f"Eight turns is the cap. Final mood: {g.score}/100."
+            )
 
     async def _handle_verdict(self) -> None:
-        """End the negotiation; render the verdict."""
-        chat = self.query_one(ChatPanel)
+        """Player called for an early verdict — lock in the current tier."""
         g = self._game
         if g.is_terminal:
             return
@@ -209,28 +226,19 @@ class PitchGameApp(App):
             # No pitch made at all — treat as concede.
             await self._handle_giveup()
             return
-        g.state = PitchState.VERDICT
-        chat.show_pitch_thinking()
-        self._busy = True
-        try:
-            buf = ""
-            async for chunk in self._llm.pitch_verdict(g.turns):
-                buf += chunk
-            tier, reason = parse_pitch_verdict(buf)
-            self._log_request(
-                kind="pitch_verdict",
-                turn=g.turn_count,
-                player="(verdict)",
-                response=buf.strip()[:140],
-            )
-            record_verdict(g, tier, reason)
-            chat.show_pitch_result(
-                tier, reason, g.reward_code or "(no code)"
-            )
-        except Exception as e:
-            chat.complete_streaming_response(f"[red]Verdict error: {e}[/red]")
-        finally:
-            self._busy = False
+        await self._finalize_award(
+            f"Verdict called early at mood {g.score}/100."
+        )
+
+    async def _finalize_award(self, reason: str) -> None:
+        """Map the current score to a tier and end the game."""
+        chat = self.query_one(ChatPanel)
+        g = self._game
+        if g.is_terminal:
+            return
+        tier = pitch_tier_for_score(g.score)
+        record_verdict(g, tier, reason)
+        chat.show_pitch_result(tier, reason, g.reward_code or "(no code)")
 
     async def _handle_giveup(self) -> None:
         chat = self.query_one(ChatPanel)
