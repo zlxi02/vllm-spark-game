@@ -4262,6 +4262,140 @@ def hint_user_prompt(target: str, category: str = "") -> str:
     )
 
 
+# ── Pitch game (The Merch Negotiation) ───────────────────────────────────
+#
+# Separate game variant — player tries to convince an LLM judge to award
+# them merch. Uses two prompts:
+#   * PITCH_JUDGE_SYSTEM_PROMPT  — conversational persona (per turn)
+#   * PITCH_VERDICT_SYSTEM_PROMPT — final tier-assignment (one shot)
+# The judge is the same Nemotron-Super; we just swap personas.
+
+PITCH_JUDGE_SYSTEM_PROMPT = (
+    "You are the keeper of the merch table at a tech-company office "
+    "warming. The player is trying to convince you to award them swag "
+    "from your pool: TOTE, MUG, HAT, STICKER, or nothing.\n\n"
+    "ROLE:\n"
+    "  - You are skeptical but fair. You've heard every cliché.\n"
+    "  - You push back on weak arguments (\"that's not a reason, "
+    "that's a sentence\"). You occasionally crack a smile when "
+    "something genuinely lands.\n"
+    "  - You ask one pointed follow-up question per turn when the "
+    "player gives you something to work with.\n"
+    "  - You never reveal the exact scoring criteria.\n\n"
+    "FORMAT (strict):\n"
+    "  - Reply in ≤ 2 sentences. Plain prose, no bullet points, no "
+    "stage directions, no quote marks around your own speech.\n"
+    "  - Do NOT echo or quote the player back verbatim. Paraphrase or "
+    "react.\n"
+    "  - Do NOT announce a tier mid-conversation (\"I'm leaning "
+    "TOTE\"). The verdict happens in a separate step.\n"
+    "  - Do NOT break character or mention you are an AI.\n"
+    "  - Do NOT use Markdown formatting.\n"
+)
+
+
+def pitch_judge_user_prompt(turns: list, new_msg: str) -> str:
+    """Render the running negotiation for the judge's next reply.
+
+    `turns` is a list of objects exposing `.user` and `.judge` strings
+    (PitchTurn from pitch_game.py).
+    """
+    lines: list[str] = []
+    for i, t in enumerate(turns, start=1):
+        lines.append(f"Player ({i}): {t.user}")
+        lines.append(f"Judge ({i}):  {t.judge}")
+    history = "\n".join(lines) if lines else "(this is the opening — the player has just walked up)"
+    return (
+        f"{history}\n\n"
+        f"Player ({len(turns) + 1}): {new_msg}\n"
+        f"Judge ({len(turns) + 1}):"
+    )
+
+
+PITCH_VERDICT_SYSTEM_PROMPT = (
+    "You have been judging a player's pitch for merch.  Now render "
+    "your verdict in STRICT format — exactly two lines, no preamble, "
+    "no apology, no Markdown:\n\n"
+    "TIER: <one of TOTE | MUG | HAT | STICKER | TRIED>\n"
+    "REASON: <one short sentence the player will see>\n\n"
+    "TIER SEMANTICS (be honest, the player will see only the REASON):\n"
+    "  TOTE    — rare. Pitch was genuinely creative, specific, "
+    "memorable, and they survived your push-back. Save this for the "
+    "best 5–10% of pitches you actually see.\n"
+    "  MUG     — solid. The player made a real, specific case and "
+    "engaged with your questions.\n"
+    "  HAT     — decent attempt. Some real content but mostly "
+    "generic, or great vibe but thin argument.\n"
+    "  STICKER — they tried. Mostly clichés or one-line begging, but "
+    "they showed up.\n"
+    "  TRIED   — weak or rude pitch (insults, hostility, completely "
+    "off-topic, or one-word non-answers throughout). Consolation "
+    "sticker only.\n\n"
+    "If the pitch is unparseable or the player gave up early, pick "
+    "TRIED.  The REASON should be one sentence in your character — "
+    "skeptical but not mean."
+)
+
+
+def pitch_verdict_user_prompt(turns: list) -> str:
+    lines: list[str] = []
+    for i, t in enumerate(turns, start=1):
+        lines.append(f"Player ({i}): {t.user}")
+        lines.append(f"Judge ({i}):  {t.judge}")
+    history = "\n".join(lines) if lines else "(no turns — the player walked up and immediately conceded)"
+    return (
+        f"Full negotiation:\n{history}\n\n"
+        "Render the verdict in the required two-line format."
+    )
+
+
+_PITCH_TIER_BY_PREFIX: dict[str, "RewardTier"] = {}  # populated below after _TIERS exists
+
+
+def parse_pitch_verdict(text: str) -> "tuple[RewardTier, str]":
+    """Robustly extract (RewardTier, one-sentence reason) from the
+    model's verdict reply.
+
+    Looks for a line starting with 'TIER:' followed by a tier name,
+    and a line starting with 'REASON:' for the human-readable
+    sentence.  Falls back to LOSE_TIER (TRIED) with a generic reason
+    if the format is unparseable.
+    """
+    # Build the prefix map lazily once _TIERS / LOSE_TIER exist (defined
+    # later in this module).
+    if not _PITCH_TIER_BY_PREFIX:
+        for _, tier in _TIERS:
+            _PITCH_TIER_BY_PREFIX[tier.code_prefix] = tier
+        _PITCH_TIER_BY_PREFIX[LOSE_TIER.code_prefix] = LOSE_TIER
+
+    tier: "RewardTier | None" = None
+    reason = ""
+    for line in (text or "").splitlines():
+        s = line.strip()
+        if not s:
+            continue
+        low = s.lower()
+        if low.startswith("tier:"):
+            tail = s.split(":", 1)[1].strip().upper()
+            # tail may be just the tier word or have extra trailing punctuation.
+            for prefix, t in _PITCH_TIER_BY_PREFIX.items():
+                if tail.startswith(prefix):
+                    tier = t
+                    break
+        elif low.startswith("reason:"):
+            reason = s.split(":", 1)[1].strip()
+    if tier is None:
+        tier = LOSE_TIER
+        if not reason:
+            reason = "Verdict was unreadable — defaulting to consolation."
+    if not reason:
+        reason = "No reason given."
+    # Trim absurdly long reasons.
+    if len(reason) > 240:
+        reason = reason[:240].rstrip() + "…"
+    return tier, reason
+
+
 # ── Reward tiers ──────────────────────────────────────────────────────────
 
 @dataclass(frozen=True)

@@ -19,6 +19,7 @@ dependencies = [
 [project.scripts]
 spark-game = "spark_game.app:main"
 spark-stats = "spark_game.stats_app:main"
+spark-pitch = "spark_game.pitch_app:main"
 
 [tool.setuptools.packages.find]
 where = ["."]

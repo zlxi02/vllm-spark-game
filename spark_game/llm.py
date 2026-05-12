@@ -366,6 +366,125 @@ class LLM:
             gaps_ms = [(ct[i] - ct[i - 1]) * 1000 for i in range(1, len(ct))]
             self.last_stats.itl_p95_ms = _p95(gaps_ms)
 
+    # ── Pitch game (The Merch Negotiation) ─────────────────────────────
+
+    async def _stream(
+        self,
+        messages: list[dict],
+        *,
+        max_tokens: int,
+        temperature: float,
+    ) -> AsyncIterator[str]:
+        """Shared streaming-completion loop.
+
+        Populates self.last_stats with the same per-request metric set
+        the other streaming methods produce (TTFT, TPOT, ITL p95,
+        cached_tokens, input/output tps).  Used by the pitch-game
+        methods below; the older judge/hint/ask_question methods
+        predate this helper and stayed inline for now.
+        """
+        self.last_stats = StreamStats()
+        start = time.perf_counter()
+        first_token_at: float | None = None
+
+        stream = await self._client.chat.completions.create(
+            model=self.model,
+            messages=messages,
+            max_tokens=max_tokens,
+            temperature=temperature,
+            stream=True,
+            stream_options={"include_usage": True},
+            extra_body={"chat_template_kwargs": {"enable_thinking": False}},
+        )
+
+        token_count = 0
+        async for chunk in stream:
+            _absorb_usage(self.last_stats, getattr(chunk, "usage", None))
+            if not chunk.choices:
+                continue
+            delta = chunk.choices[0].delta.content
+            if delta is None:
+                continue
+            now = time.perf_counter()
+            if first_token_at is None:
+                first_token_at = now
+                self.last_stats.ttft_ms = (first_token_at - start) * 1000
+            self.last_stats.chunk_times.append(now - start)
+            token_count += 1
+            yield delta
+
+        end = time.perf_counter()
+        total_ms = (end - start) * 1000
+        self.last_stats.total_ms = total_ms
+        self.last_stats.ttlt_ms = total_ms
+        self.last_stats.tokens = token_count
+        decode_secs = end - (first_token_at or end)
+        if decode_secs > 0 and token_count > 0:
+            self.last_stats.tok_per_s = token_count / decode_secs
+
+        if self.last_stats.completion_tokens == 0:
+            self.last_stats.completion_tokens = token_count
+        if self.last_stats.ttft_ms and self.last_stats.ttft_ms > 0 and self.last_stats.prompt_tokens:
+            self.last_stats.input_tps = (
+                self.last_stats.prompt_tokens / (self.last_stats.ttft_ms / 1000.0)
+            )
+        if decode_secs > 0 and self.last_stats.completion_tokens:
+            self.last_stats.output_tps = self.last_stats.completion_tokens / decode_secs
+
+        ct = self.last_stats.chunk_times
+        if len(ct) >= 2:
+            gaps_ms = [(ct[i] - ct[i - 1]) * 1000 for i in range(1, len(ct))]
+            self.last_stats.itl_p95_ms = _p95(gaps_ms)
+
+    async def pitch_judge_stream(
+        self, turns: list, new_msg: str
+    ) -> AsyncIterator[str]:
+        """Stream the merch-keeper judge's in-character reply to the
+        latest player message in a pitch negotiation."""
+        from .prompts import PITCH_JUDGE_SYSTEM_PROMPT, pitch_judge_user_prompt
+        async for chunk in self._stream(
+            messages=[
+                {"role": "system", "content": PITCH_JUDGE_SYSTEM_PROMPT},
+                {"role": "user", "content": pitch_judge_user_prompt(turns, new_msg)},
+            ],
+            max_tokens=140,
+            temperature=0.7,
+        ):
+            yield chunk
+
+    async def pitch_verdict(self, turns: list) -> AsyncIterator[str]:
+        """Stream the final two-line verdict (TIER + REASON).
+
+        Lower temperature than the conversational judge so tier picks
+        stay consistent across runs.
+        """
+        from .prompts import PITCH_VERDICT_SYSTEM_PROMPT, pitch_verdict_user_prompt
+        async for chunk in self._stream(
+            messages=[
+                {"role": "system", "content": PITCH_VERDICT_SYSTEM_PROMPT},
+                {"role": "user", "content": pitch_verdict_user_prompt(turns)},
+            ],
+            max_tokens=80,
+            temperature=0.2,
+        ):
+            yield chunk
+
+    async def pitch_player(self, turns: list) -> AsyncIterator[str]:
+        """Stream the auto-mode pitcher's next pitch line.
+
+        Symmetric with `ask_question` for the 20Q auto-asker.
+        """
+        from .pitch_player import PITCH_PITCHER_SYSTEM_PROMPT, pitch_pitcher_user_prompt
+        async for chunk in self._stream(
+            messages=[
+                {"role": "system", "content": PITCH_PITCHER_SYSTEM_PROMPT},
+                {"role": "user", "content": pitch_pitcher_user_prompt(turns)},
+            ],
+            max_tokens=120,
+            temperature=0.85,
+        ):
+            yield chunk
+
     async def warmup(self) -> None:
         """Fire a tiny request to trigger Inductor JIT compile + warm cache."""
         try:

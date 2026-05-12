@@ -15,11 +15,16 @@ from textual.widget import Widget
 
 
 _KIND_STYLE = {
-    "judge": "bright_cyan",      # judge answering a yes/no question
-    "question": "bright_cyan",   # legacy alias for "judge" in old log entries
+    # 20-Questions game
+    "judge": "bright_cyan",       # judge answering a yes/no question
+    "question": "bright_cyan",    # legacy alias for "judge" in old log entries
     "hint": "bright_yellow",
     "guess": "bright_magenta",
-    "asker": "bright_blue",      # auto-mode: the LLM asker producing a Q
+    "asker": "bright_blue",       # auto-mode: the LLM asker producing a Q
+    # Pitch game (The Merch Negotiation)
+    "pitch_judge": "gold1",       # merch keeper's conversational reply
+    "pitch_verdict": "bright_red",# final tier-assignment call
+    "pitcher": "medium_purple1",  # auto-mode: LLM pitcher producing a line
 }
 
 

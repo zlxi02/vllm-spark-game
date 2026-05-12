@@ -158,6 +158,84 @@ class ChatPanel(Widget):
     def hide_reward_banner(self) -> None:
         self.query_one("#reward-banner", Static).display = False
 
+    # ── Pitch game (The Merch Negotiation) ─────────────────────────────
+
+    def show_pitch_intro(self) -> None:
+        """Welcome screen for the pitch-game variant."""
+        log = self.query_one("#transcript", RichLog)
+        log.clear()
+        log.write("[b cyan]The Merch Negotiation.[/b cyan]")
+        log.write("")
+        log.write("You walk up to the merch table.  The keeper looks tired.")
+        log.write("Your job: [b]convince them you deserve swag[/b]  "
+                  "(tote · mug · hat · sticker).")
+        log.write("")
+        log.write("You have up to [b]8 negotiation turns[/b].  At any point:")
+        log.write("  • Type [b yellow]/verdict[/b yellow] to call for a "
+                  "decision now.")
+        log.write("  • Type [b yellow]/giveup[/b yellow] to concede "
+                  "(consolation sticker).")
+        log.write("")
+        log.write("[dim]Press Enter on any message to make your pitch.[/dim]")
+        log.write("")
+        self.query_one("#footer", Static).update(
+            "Turn [b]1[/b] / 8    |    /verdict to end early  ·  /giveup to concede"
+        )
+        self._enable_input("Make your case…")
+
+    def update_pitch_footer(self, turn_count: int, max_turns: int) -> None:
+        """Refresh the pitch-game footer counter between turns."""
+        next_turn = min(turn_count + 1, max_turns)
+        self.query_one("#footer", Static).update(
+            f"Turn [b]{next_turn}[/b] / {max_turns}    |    "
+            f"/verdict to end early  ·  /giveup to concede"
+        )
+
+    def show_pitch_thinking(self) -> None:
+        """Indicate the verdict call is in flight."""
+        self.query_one("#footer", Static).update(
+            "[dim]The keeper considers your pitch…[/dim]"
+        )
+        self._disable_input()
+
+    def show_pitch_result(
+        self,
+        tier: RewardTier,
+        reason: str,
+        reward_code: str,
+        *,
+        conceded: bool = False,
+    ) -> None:
+        """Terminal banner for an AWARDED or CONCEDED pitch game.
+
+        Mirrors show_win / show_lose for the 20Q game but uses the
+        pitch verdict's `reason` string instead of a question count.
+        """
+        log = self.query_one("#transcript", RichLog)
+        log.write("")
+        if conceded:
+            log.write("[b red]✗ You conceded.[/b red]")
+            headline = "NICE TRY"
+        elif tier.code_prefix == "TRIED":
+            log.write("[b red]✗ Pitch rejected.[/b red]")
+            headline = "NICE TRY"
+        else:
+            log.write(f"[b green]✓ Pitch accepted.[/b green]  "
+                      f"The keeper grants you a [b]{tier.swag}[/b].")
+            headline = f"YOU WIN — {tier.label.upper()}"
+        if reason:
+            log.write(f"[dim italic]{reason}[/dim italic]")
+        self._show_reward_banner(
+            tier,
+            headline,
+            f"You earned: [b]{tier.swag}[/b]\n"
+            f"\n[dim]Show this screen to any Inferact employee to claim.[/dim]",
+        )
+        self.query_one("#footer", Static).update(
+            "Press [b]Ctrl-N[/b] for a new game."
+        )
+        self._disable_input()
+
     # ── Internal helpers ───────────────────────────────────────────────────
 
     def _show_reward_banner(self, tier: RewardTier, headline: str, body: str) -> None:
