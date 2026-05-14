@@ -4471,19 +4471,23 @@ class RewardTier:
 
 # Mapping is by attempt count when WIN.  Catch-all LOSE handled separately.
 _TIERS: list[tuple[range, RewardTier]] = [
-    (range(1, 4),   RewardTier("TOTE",    "Top tier", "tote",    "yellow")),
-    (range(4, 8),   RewardTier("MUG",     "Great",    "mug",     "magenta")),
-    (range(8, 16),  RewardTier("HAT",     "Solid",    "hat",     "cyan")),
-    (range(16, 21), RewardTier("STICKER", "Sticker",  "sticker", "blue")),
+    # Top-tier wins (1–7 questions) award a choice between the tote
+    # and the water bottle.  The MUG tier was collapsed into TOTE so
+    # the top of the ladder is wider and matches the pitch-game prize.
+    (range(1, 8),   RewardTier("TOTE",    "Top tier", "tote or water bottle (your pick)", "yellow")),
+    (range(8, 16),  RewardTier("HAT",     "Solid",    "hat",                              "cyan")),
+    (range(16, 21), RewardTier("STICKER", "Sticker",  "sticker",                          "blue")),
 ]
 LOSE_TIER = RewardTier("TRIED", "Nice try", "sticker (consolation)", "white")
 
-# Top prize for the pitch game (The Merch Negotiation).  Only earned
-# by maxing out the keeper-mood bar (score == PITCH_MAX_SCORE).
+# Top prize for the pitch game (The Merch Negotiation).  Earned by
+# maxing out the keeper-mood bar (score == PITCH_MAX_SCORE).  Player
+# picks between the tote and the water bottle — same as the 20Q top
+# tier.
 WATER_BOTTLE_TIER = RewardTier(
     code_prefix="WATER",
     label="Hydration hero",
-    swag="water bottle",
+    swag="tote or water bottle (your pick)",
     color="bright_cyan",
 )
 
