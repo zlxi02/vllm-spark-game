@@ -69,7 +69,7 @@ class PitchGameApp(App):
         Binding("ctrl+q", "quit", "Quit", show=True, priority=True),
     ]
 
-    TITLE = "🛍️  The Merch Negotiation — Nemotron on the DGX Spark"
+    TITLE = "Inferact Merch Negotiation, vLLM on the DGX Spark"
 
     # How long to pause after a game ends in auto mode before starting
     # a new one.  Same knob as the 20Q app.
@@ -188,6 +188,10 @@ class PitchGameApp(App):
             # Parse out the hidden SCORE line; the player only sees the reply.
             delta, reply = parse_pitch_judge_reply(buf)
             chat.complete_streaming_response(reply)
+            # Blank line after each AI reply so each Player/AI exchange
+            # is visually grouped — pitch-only readability nicety.
+            from textual.widgets import RichLog as _RL
+            chat.query_one("#transcript", _RL).write("")
             record_pitch_turn(g, text, reply)
             new_score = apply_score_delta(g, delta)
             chat.update_pitch_bar(new_score)

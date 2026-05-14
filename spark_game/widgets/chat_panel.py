@@ -61,7 +61,7 @@ class ChatPanel(Widget):
         display: none;
     }
     ChatPanel #pitch-bar {
-        height: 3;
+        height: auto;
         margin-top: 1;
         padding: 0 1;
         background: $boost;
@@ -261,7 +261,7 @@ class ChatPanel(Widget):
         nxt = pitch_tier_next_threshold(score)
         tier_color = cur_tier.color
         if nxt is None:
-            sub = f"[b {tier_color}]MAX — water bottle unlocked![/]"
+            sub = f"[b {tier_color}]MAX — top prize unlocked![/]"
         else:
             need, target = nxt
             sub = (
@@ -269,9 +269,18 @@ class ChatPanel(Widget):
                 f"[dim]{need} more to unlock {target.swag}[/]"
             )
 
+        # One-liner reference guide so the player always knows what each
+        # threshold gives them.
+        guide = (
+            f"[dim]{PITCH_STICKER_THRESHOLD} → sticker  ·  "
+            f"{PITCH_HAT_THRESHOLD} → hat  ·  "
+            f"{PITCH_MAX_SCORE} → tote / water bottle[/]"
+        )
+
         self.query_one("#pitch-bar", Static).update(
             f"Keeper mood   {bar}  [b]{score:3d}[/] / {PITCH_MAX_SCORE}\n"
             f"              {ticks}\n"
+            f"              {guide}\n"
             f"              {sub}"
         )
 
