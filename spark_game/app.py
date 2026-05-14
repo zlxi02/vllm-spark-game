@@ -29,7 +29,8 @@ from .game import (
     log_game_start, record_hint, record_judge_turn, reset, reward_tier,
 )
 from .llm import LLM, StreamStats
-from .prompts import CATEGORIES, pick_animal, pick_food, pick_tech_company
+from .content import pick_animal, pick_food, pick_tech_company
+from .prompts import CATEGORIES
 from .widgets.chat_panel import ChatPanel
 
 
@@ -247,6 +248,14 @@ class SparkGameApp(App):
                 buf += chunk
             full = buf.strip() or "I don't know"
             full = self._sanitize_judge_reply(full)
+            # Safety net: if the player's question contains the secret
+            # target as a recognizable word/phrase but the judge only
+            # said bare "Yes" / "No", upgrade to "Guess: yes/no" so the
+            # win actually triggers.  The prompt asks the model to do
+            # this, but it's the kind of thing models flake on (e.g.
+            # "Samsung Electronics" answered as "Yes" instead of
+            # "Guess: yes" when the secret is "Samsung").
+            full = self._maybe_upgrade_to_guess(text, g.target, full)
             chat.complete_streaming_response(full)
             # Non-yes/no instructional response: don't count as a turn so
             # the player isn't penalized for asking the wrong format.
@@ -350,6 +359,55 @@ class SparkGameApp(App):
         )
 
     NON_YESNO_REPLY = "I can only answer yes or no questions."
+
+    @classmethod
+    def _maybe_upgrade_to_guess(cls, question: str, target: str, reply: str) -> str:
+        """If the question names the secret, upgrade bare Yes/No to a Guess.
+
+        The judge prompt asks for "Guess: yes" when the player names the
+        secret literally, but the model sometimes returns plain "Yes"
+        (especially for corporate suffixes like "Samsung Electronics"
+        for secret "Samsung").  This is the deterministic safety net.
+
+        Match logic — any of these counts as "naming the secret":
+          1. Word-bounded match of the full target string in the question.
+          2. Compact-form substring match (strip all non-alphanumerics
+             from both sides) — catches "HuggingFace" for "Hugging Face"
+             or "inferactai" for "Inferact.ai".
+          3. Word-bounded match of the *longest* meaningful token of
+             the target (≥ 4 chars) — catches "Inferact" for
+             "Inferact.ai" without the suffix.
+        """
+        import re
+        if not target or not question:
+            return reply
+        # Only upgrade simple Yes/No replies — don't touch Guess:/Sometimes/etc.
+        low = reply.strip().lower()
+        if not (low == "yes" or low == "no" or low.startswith("yes ") or low.startswith("no ")):
+            return reply
+
+        q_low = question.lower()
+        t_low = target.lower()
+
+        # Rule 1: word-bounded full target.
+        if re.search(rf"\b{re.escape(t_low)}\b", q_low):
+            return f"Guess: {'yes' if low.startswith('yes') else 'no'}"
+
+        # Rule 2: compact-form substring (drop spaces/punctuation).
+        q_compact = re.sub(r"[^a-z0-9]", "", q_low)
+        t_compact = re.sub(r"[^a-z0-9]", "", t_low)
+        if len(t_compact) >= 4 and t_compact in q_compact:
+            return f"Guess: {'yes' if low.startswith('yes') else 'no'}"
+
+        # Rule 3: longest meaningful word in the target.
+        tokens = re.findall(r"[a-z0-9]+", t_low)
+        candidates = [w for w in tokens if len(w) >= 4]
+        if candidates:
+            longest = max(candidates, key=len)
+            if re.search(rf"\b{longest}\b", q_low):
+                return f"Guess: {'yes' if low.startswith('yes') else 'no'}"
+
+        return reply
 
     @classmethod
     def _sanitize_judge_reply(cls, text: str) -> str:

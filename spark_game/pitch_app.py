@@ -34,11 +34,11 @@ from .pitch_game import (
     reset,
 )
 from .pitch_player import PitchAutoPitcher
-from .prompts import (
+from .prompts import parse_pitch_judge_reply
+from .tiers import (
     LOSE_TIER,
     PITCH_MAX_SCORE,
     WATER_BOTTLE_TIER,
-    parse_pitch_judge_reply,
     pitch_tier_for_score,
 )
 from .widgets.chat_panel import ChatPanel

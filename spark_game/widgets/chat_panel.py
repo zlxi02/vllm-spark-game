@@ -9,8 +9,8 @@ from textual.widget import Widget
 from textual.widgets import Input, Label, RichLog, Static
 
 from ..game import GameState, MAX_QUESTIONS, State
-from ..prompts import (
-    CATEGORIES,
+from ..prompts import CATEGORIES
+from ..tiers import (
     PITCH_HAT_THRESHOLD,
     PITCH_MAX_SCORE,
     PITCH_STICKER_THRESHOLD,

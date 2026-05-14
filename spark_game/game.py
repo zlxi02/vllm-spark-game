@@ -14,7 +14,7 @@ from enum import Enum, auto
 from pathlib import Path
 from typing import Any
 
-from .prompts import RewardTier, reward_for_attempts
+from .tiers import RewardTier, reward_for_attempts
 
 
 MAX_QUESTIONS = 20

@@ -22,7 +22,7 @@ from typing import Any
 # The redemption log gets entries from BOTH games — each row carries a
 # `game=` field so staff can filter.
 from .game import REDEMPTION_LOG, make_redemption_code
-from .prompts import (
+from .tiers import (
     LOSE_TIER,
     PITCH_MAX_SCORE,
     RewardTier,

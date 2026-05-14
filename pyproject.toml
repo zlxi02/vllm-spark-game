@@ -4,9 +4,34 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "spark-game"
-version = "0.1.0"
-description = "20 Questions on DGX Spark with live vLLM telemetry"
+version = "0.2.0"
+description = "Two terminal AI games for the NVIDIA DGX Spark — 20 Questions and a Merch-Negotiation game — with live vLLM/GPU telemetry."
+readme = "README.md"
+license = { text = "MIT" }
 requires-python = ">=3.10"
+keywords = [
+  "vllm",
+  "llm",
+  "nemotron",
+  "dgx-spark",
+  "textual",
+  "tui",
+  "demo",
+  "20-questions",
+]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
+  "Topic :: System :: Hardware",
+]
 dependencies = [
   "textual>=0.80",
   "openai>=1.40",
