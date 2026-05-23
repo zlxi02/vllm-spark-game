@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "vllm-spark-game"
 version = "0.2.0"
-description = "Two terminal AI games for the NVIDIA DGX Spark — 20 Questions and a Merch-Negotiation game — with live vLLM/GPU telemetry."
+description = "Two terminal AI games: vLLM runs Nemotron-Super-120B on the NVIDIA DGX Spark for 20 Questions, Merch Negotiation, and live telemetry."
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.10"

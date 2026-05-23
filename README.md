@@ -1,9 +1,8 @@
 # vllm-spark-game
 
-Two terminal AI games for the NVIDIA **DGX Spark**, backed by **vLLM** serving
-`nvidia/NVIDIA-Nemotron-3-Super-120B-A12B-NVFP4`, plus a live telemetry panel
-that shows what the model is doing in real time. Built for an in-person office
-demo (players win physical swag); the code is small and easy to fork.
+Two terminal AI games: **vLLM** runs Nemotron-Super-120B on the NVIDIA
+**DGX Spark** while players try 20 Questions or Merch Negotiation, with live
+GPU and vLLM telemetry beside the game.
 
 ```
 vllm-spark-game  20 Questions          — AI picks a secret, you ask yes/no
@@ -79,31 +78,11 @@ spark-pitch      # Merch Negotiation
 spark-stats      # Live telemetry (separate terminal)
 ```
 
-## Reward ladders
+## Reward tiers
 
-Same physical swag pool — tote, hat, sticker, water bottle — wired into both
-games. Edit in `spark_game/tiers.py`.
-
-**20 Questions**
-
-| Questions to guess | Tier |
-|---|---|
-| 1–7 | tote OR water bottle (player picks) |
-| 8–15 | hat |
-| 16–20 | sticker |
-| didn't guess / `/giveup` | consolation sticker |
-
-**Merch Negotiation** — "keeper mood" runs 0–100; +/- after each turn.
-
-| Mood at verdict | Tier |
-|---|---|
-| 100 (auto-awarded) | tote OR water bottle (player picks) |
-| 66–99 | hat |
-| 33–65 | sticker |
-| <33 / `/giveup` | consolation sticker |
-
-Every outcome appends one line to `~/vllm-spark-game/redemptions.log` for staff to
-audit (the on-screen banner says "show this screen to claim" — no codes).
+Both games map outcomes to reward tiers for an in-person demo. The ladder lives
+in `spark_game/tiers.py`, and every outcome appends one audit line to
+`~/vllm-spark-game/redemptions.log`.
 
 ## Keys + slash commands (both games)
 
@@ -137,6 +116,33 @@ audit (the on-screen banner says "show this screen to claim" — no codes).
 - Adjust difficulty or swag tiers: edit `spark_game/tiers.py`.
 - Tweak the judge / pitch persona: edit the system-prompt strings in
   `spark_game/prompts.py`.
+
+## Reward ladders
+
+Same physical swag pool — tote, hat, sticker, water bottle — wired into both
+games. Edit in `spark_game/tiers.py`.
+
+**20 Questions**
+
+| Questions to guess | Tier |
+|---|---|
+| 1–7 | tote OR water bottle (player picks) |
+| 8–15 | hat |
+| 16–20 | sticker |
+| didn't guess / `/giveup` | consolation sticker |
+
+**Merch Negotiation** — "keeper mood" runs 0–100; +/- after each turn.
+
+| Mood at verdict | Tier |
+|---|---|
+| 100 (auto-awarded) | tote OR water bottle (player picks) |
+| 66–99 | hat |
+| 33–65 | sticker |
+| <33 / `/giveup` | consolation sticker |
+
+Every outcome appends one line to `~/vllm-spark-game/redemptions.log` for staff
+to audit. The on-screen banner says "show this screen to claim"; there are no
+claim codes.
 
 ## License
 
