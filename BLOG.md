@@ -1,4 +1,4 @@
-# Running vLLM on the NVIDIA DGX Spark — a field report
+# vLLM on the DGX Spark: Architecture, Configuration, and Benchmarks
 
 The DGX Spark arrived on our desk in late 2025. We pointed [vLLM](https://docs.vllm.ai/) at it,
 spent a few weeks figuring out which knobs matter, and built a live in-person
