@@ -55,7 +55,7 @@ docker run -d --name vllm --ipc=host --restart unless-stopped \
   --gpus all -p 8000:8000 \
   -e HF_TOKEN="$HF_TOKEN" -e CUDA_LAUNCH_BLOCKING=1 \
   -v ~/.cache/huggingface:/root/.cache/huggingface \
-  vllm-spark:26.04-py3 \
+  nvcr.io/nvidia/vllm:26.04-py3 \
   vllm serve nvidia/NVIDIA-Nemotron-3-Super-120B-A12B-NVFP4 \
     --trust-remote-code \
     --max-model-len 32768 \
