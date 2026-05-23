@@ -146,8 +146,9 @@ Upstream is on **v0.20.2** (2026-05-10), so the container line lags upstream
 by ~2 minor versions — that's normal, and worth knowing if you want a
 specific upstream feature.
 
-We derive our own image (`vllm-spark:26.04-py3`) from the NVIDIA base to add
-`hf_transfer` (parallel download for the ~75 GB Nemotron weights).
+For this setup, we run the official `nvcr.io/nvidia/vllm:26.04-py3`
+container directly and mount a host Hugging Face cache for weight reuse across
+restarts.
 
 ### Startup flags that matter
 
@@ -193,9 +194,8 @@ vllm serve nvidia/NVIDIA-Nemotron-3-Super-120B-A12B-NVFP4 \
 HF_TOKEN_VAL=$(grep '^export HF_TOKEN=' ~/.bashrc | tail -1 | cut -d= -f2)
 docker run --rm \
   -e HF_TOKEN="$HF_TOKEN_VAL" \
-  -e HF_HUB_ENABLE_HF_TRANSFER=1 \
   -v ~/.cache/huggingface:/root/.cache/huggingface \
-  vllm-spark:26.04-py3 \
+  nvcr.io/nvidia/vllm:26.04-py3 \
   python -c "
 from huggingface_hub import snapshot_download
 snapshot_download(
@@ -278,7 +278,7 @@ spotty. Source of truth: `spark_game/prompts.py` and `spark_game/details.py`.
         http://localhost:8000/v1            http://localhost:8000/metrics
                                                     │
         ┌───────────────────────────────────────────┴─────┐
-        │  vLLM container (vllm-spark:26.04-py3)          │
+        │  vLLM container (nvcr.io/nvidia/vllm:26.04-py3) │
         │  Nemotron-3-Super-120B-A12B-NVFP4               │
         │  --enforce-eager --max-model-len 32768          │
         └─────────────────────────────────────────────────┘
@@ -314,7 +314,7 @@ steps, and run commands.
 
 ## 5. Tests and results
 
-We ran a five-scenario sweep against our local `vllm-spark:26.04-py3`
+We ran a five-scenario sweep against `nvcr.io/nvidia/vllm:26.04-py3`
 container hosting `Nemotron-3-Super-120B-A12B-NVFP4` with the flags from
 Section 3. Each row is the median of 3 runs after a single warm-up call.
 Exact token counts come from `stream_options.include_usage` (not chunk
