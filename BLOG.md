@@ -42,9 +42,9 @@ everywhere when you try to run "just any vLLM build" on the Spark.
 - **Prometheus `/metrics`** — exposes `vllm:kv_cache_usage_perc`,
   `vllm:prompt_tokens_total`, `vllm:generation_tokens_total`, etc., which is
   exactly the telemetry you want when running on a constrained box.
-- **NVIDIA ships an official container** (`nvcr.io/nvidia/vllm:<tag>-py3`)
-  with sm_121-correct kernels and Spark-aware defaults — the easiest path
-  in.
+- **The official vLLM OpenAI server image works with Spark-specific recipes**
+  such as `vllm/vllm-openai:cu130-nightly` plus the Nemotron FP4/parser flags
+  documented for DGX Spark.
 
 **The headline tension:** Spark has *plenty of memory* (128 GB) but
 *moderate bandwidth* (273 GB/s). H100 SXM5 is roughly 3 TB/s — 10× the
@@ -125,29 +125,18 @@ right fallback is `psutil.virtual_memory()`, which we use in `stats.py`.
 
 ## 3. Models and running best practices
 
-### Use NVIDIA's container
+### Use the official vLLM image
 
-Upstream vLLM does not currently ship aarch64 wheels with sm_121-compiled
-kernels (tracking issue
-[vllm/issues/36821](https://github.com/vllm-project/vllm/issues/36821)).
-You can build from source with `TORCH_CUDA_ARCH_LIST=12.1a` but you will pay
-in time and brittleness. The path of least pain is the NVIDIA-maintained
-container line:
+For Spark, start from a vLLM image/tag that is tested by the current model
+recipe instead of source-building on the box. The current Nemotron-3-Super
+Spark recipe uses the official vLLM OpenAI server image:
 
 ```
-nvcr.io/nvidia/vllm:26.04-py3   # current latest as of writing
+vllm/vllm-openai:cu130-nightly
 ```
 
-Tags follow a monthly cadence. `26.04-py3` (released 2026-04-29) ships
-**vLLM 0.19.0**, CUDA 13.2.1, PyTorch 2.12.0a0; its headline is "Support
-Nemotron Super V3"
-([release notes](https://docs.nvidia.com/deeplearning/frameworks/vllm-release-notes/rel-26-04.html)).
-Upstream is on **v0.20.2** (2026-05-10), so the container line lags upstream
-by ~2 minor versions — that's normal, and worth knowing if you want a
-specific upstream feature.
-
-We derive our own image (`vllm-spark:26.04-py3`) from the NVIDIA base to add
-`hf_transfer` (parallel download for the ~75 GB Nemotron weights).
+The Spark-specific part is the recipe: the model repository, parser plugin,
+FP4 backend selection, scheduler limits, and memory headroom settings.
 
 ### Startup flags that matter
 
@@ -155,24 +144,28 @@ These are the flags we run with and why:
 
 ```bash
 vllm serve nvidia/NVIDIA-Nemotron-3-Super-120B-A12B-NVFP4 \
+  --served-model-name nemotron-3-super \
   --trust-remote-code \
   --max-model-len 32768 \
   --gpu-memory-utilization 0.85 \
   --enforce-eager \
+  --max-num-seqs 4 \
+  --moe-backend marlin \
+  --quantization fp4 \
   --enable-auto-tool-choice --tool-call-parser qwen3_coder \
-  --reasoning-parser qwen3
+  --reasoning-parser-plugin /app/super_v3_reasoning_parser.py \
+  --reasoning-parser super_v3
 ```
 
 - **`--enforce-eager`** — disables CUDA graph capture. CUDA graphs and
   several Triton paths still crash on sm_121 today (see the Mamba-2 Triton
   bug below). Costs 20–30% throughput; gains stability. Safe default on
-  Spark until NVIDIA's container line clears the kernel issues.
+  Spark until you validate the exact model, image tag, and workload.
 - **`--gpu-memory-utilization 0.85`** — we use 0.85 because nothing else
-  big is running on this Spark; NVIDIA's release notes suggest **0.7** as a
-  safer floor for shared boxes (leaves headroom for the OS / container
-  runtime / page cache).
-- **`--max-num-seqs 4`** — NVIDIA's 26.04 notes specifically recommend this
-  for Nemotron NVFP4 on Spark. Spark is not a high-concurrency box.
+  big is running on this Spark; lower it on shared boxes to leave headroom for
+  the OS / container runtime / page cache.
+- **`--max-num-seqs 4`** — a conservative small-batch setting for Nemotron
+  NVFP4 on Spark. Spark is not a high-concurrency box.
 - **`--kv-cache-dtype fp8`** (we don't currently use it, but worth knowing) —
   cuts KV-cache memory ~2×; commonly seen in working tuned configs.
 - **Reasoning / tool-call parsers** — Nemotron-3-Super uses a custom XML
@@ -181,11 +174,13 @@ vllm serve nvidia/NVIDIA-Nemotron-3-Super-120B-A12B-NVFP4 \
 
 ### Environment variables for NVFP4
 
-- `VLLM_USE_FLASHINFER_MOE_FP4=1` — enables FlashInfer's NVFP4 MoE path,
-  recommended for Spark NVFP4 deployments.
+- `VLLM_USE_FLASHINFER_MOE_FP4=0` — follows the current Nemotron-3-Super
+  single-GPU recipe, which uses Marlin for FP4 MoE.
 - `VLLM_NVFP4_GEMM_BACKEND=marlin` — Marlin is currently more reliable than
   the native CUTLASS NVFP4 GEMM on sm_121
   ([NVIDIA PSA thread](https://forums.developer.nvidia.com/t/psa-state-of-fp4-nvfp4-support-for-dgx-spark-in-vllm/353069/123)).
+- `VLLM_FLASHINFER_ALLREDUCE_BACKEND=trtllm` — a recipe-level compatibility
+  setting; retest when changing the vLLM image tag.
 
 ### Pre-stage weights
 
@@ -195,7 +190,7 @@ docker run --rm \
   -e HF_TOKEN="$HF_TOKEN_VAL" \
   -e HF_HUB_ENABLE_HF_TRANSFER=1 \
   -v ~/.cache/huggingface:/root/.cache/huggingface \
-  vllm-spark:26.04-py3 \
+  vllm/vllm-openai:cu130-nightly \
   python -c "
 from huggingface_hub import snapshot_download
 snapshot_download(
@@ -278,7 +273,7 @@ spotty. Source of truth: `spark_game/prompts.py` and `spark_game/details.py`.
         http://localhost:8000/v1            http://localhost:8000/metrics
                                                     │
         ┌───────────────────────────────────────────┴─────┐
-        │  vLLM container (vllm-spark:26.04-py3)          │
+        │  vLLM image (vllm/vllm-openai:cu130-nightly)    │
         │  Nemotron-3-Super-120B-A12B-NVFP4               │
         │  --enforce-eager --max-model-len 32768          │
         └─────────────────────────────────────────────────┘
@@ -314,9 +309,9 @@ steps, and run commands.
 
 ## 5. Tests and results
 
-We ran a five-scenario sweep against our local `vllm-spark:26.04-py3`
-container hosting `Nemotron-3-Super-120B-A12B-NVFP4` with the flags from
-Section 3. Each row is the median of 3 runs after a single warm-up call.
+We ran a five-scenario sweep against our local vLLM endpoint hosting
+`Nemotron-3-Super-120B-A12B-NVFP4` with the flags from Section 3. Each row is
+the median of 3 runs after a single warm-up call.
 Exact token counts come from `stream_options.include_usage` (not chunk
 counts).
 

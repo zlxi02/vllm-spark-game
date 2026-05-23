@@ -13,7 +13,7 @@ Usage:
     # Terminal B (during the probe window, fire a real request):
     curl -sS http://localhost:8000/v1/chat/completions \
         -H 'Content-Type: application/json' \
-        -d '{"model":"nvidia/NVIDIA-Nemotron-3-Super-120B-A12B-NVFP4",
+        -d '{"model":"nemotron-3-super",
              "messages":[{"role":"user","content":"Write a 250-word story."}],
              "max_tokens":400}' > /dev/null
 """

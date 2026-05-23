@@ -12,6 +12,7 @@ short (one to a few tokens), so thinking adds latency without value.
 
 from __future__ import annotations
 
+import os
 import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
@@ -28,7 +29,7 @@ from .prompts import (
 
 
 DEFAULT_BASE_URL = "http://localhost:8000/v1"
-DEFAULT_MODEL = "nvidia/NVIDIA-Nemotron-3-Super-120B-A12B-NVFP4"
+DEFAULT_MODEL = "nemotron-3-super"
 
 
 @dataclass
@@ -89,10 +90,12 @@ def _absorb_usage(stats: StreamStats, usage) -> None:
 class LLM:
     def __init__(
         self,
-        base_url: str = DEFAULT_BASE_URL,
-        model: str = DEFAULT_MODEL,
+        base_url: str | None = None,
+        model: str | None = None,
         api_key: str = "unused",
     ) -> None:
+        base_url = base_url or os.getenv("VLLM_BASE_URL", DEFAULT_BASE_URL)
+        model = model or os.getenv("VLLM_MODEL", DEFAULT_MODEL)
         self._client = AsyncOpenAI(base_url=base_url, api_key=api_key)
         self.model = model
         self.last_stats: StreamStats = StreamStats()
