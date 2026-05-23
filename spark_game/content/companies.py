@@ -1889,7 +1889,7 @@ TECH_PRODUCT_FEATURES: dict[str, list[str]] = {
     "Inferact.ai": [
         "Commercial LLM inference platform (hosted and on-prem serving of open-weight models)",
         "Heavy use of vLLM for high-throughput, low-latency model serving (PagedAttention, continuous batching)",
-        "Internal Slack AI assistant tooling and reference deployments on DGX Spark hardware",
+        "Reference deployments and demo workflows on DGX Spark hardware",
         "OpenAI-compatible API endpoints for self-hosted Llama, Mistral, Qwen and Nemotron family models",
         "Fine-tuning and evaluation workflows for enterprise customers",
         "Focus on small-team, DGX-Spark / single-node GPU deployments rather than hyperscale",

@@ -1,4 +1,4 @@
-# spark-game
+# vllm-spark-game
 
 Two terminal AI games for the NVIDIA **DGX Spark**, backed by **vLLM** serving
 `nvidia/NVIDIA-Nemotron-3-Super-120B-A12B-NVFP4`, plus a live telemetry panel
@@ -6,16 +6,16 @@ that shows what the model is doing in real time. Built for an in-person office
 demo (players win physical swag); the code is small and easy to fork.
 
 ```
-spark-game     20 Questions          — AI picks a secret, you ask yes/no
-spark-pitch    The Merch Negotiation  — convince an AI keeper to give you swag
-spark-stats    Live telemetry panel   — runs in its own terminal, side by side
+vllm-spark-game  20 Questions          — AI picks a secret, you ask yes/no
+spark-pitch      The Merch Negotiation  — convince an AI keeper to give you swag
+spark-stats      Live telemetry panel   — runs in its own terminal, side by side
 ```
 
 ## Layout
 
 ```
 spark_game/
-├── app.py            20Q app (entry: spark-game)
+├── app.py            20Q app (entry: vllm-spark-game)
 ├── pitch_app.py      Pitch app (entry: spark-pitch)
 ├── stats_app.py      Telemetry app (entry: spark-stats)
 ├── game.py           20Q state machine + redemption log
@@ -44,7 +44,7 @@ Three things to know:
    Otherwise they're cleanly split: `app.py` / `pitch_app.py`, `game.py` /
    `pitch_game.py`, `auto_player.py` / `pitch_player.py`.
 3. **Game and telemetry run as separate processes** and communicate by
-   tailing two append-only files in `~/spark-game/`: `requests.jsonl`
+   tailing two append-only files in `~/vllm-spark-game/`: `requests.jsonl`
    (per-inference log) and `redemptions.log` (per-game outcome).
 
 ## Quick start
@@ -74,9 +74,9 @@ Verify with `curl -sS http://localhost:8000/v1/models | jq -r '.data[0].id'`.
 python3.12 -m venv .venv && source .venv/bin/activate
 pip install -e .
 
-spark-game     # 20 Questions
-spark-pitch    # Merch Negotiation
-spark-stats    # Live telemetry (separate terminal)
+vllm-spark-game  # 20 Questions
+spark-pitch      # Merch Negotiation
+spark-stats      # Live telemetry (separate terminal)
 ```
 
 ## Reward ladders
@@ -102,7 +102,7 @@ games. Edit in `spark_game/tiers.py`.
 | 33–65 | sticker |
 | <33 / `/giveup` | consolation sticker |
 
-Every outcome appends one line to `~/spark-game/redemptions.log` for staff to
+Every outcome appends one line to `~/vllm-spark-game/redemptions.log` for staff to
 audit (the on-screen banner says "show this screen to claim" — no codes).
 
 ## Keys + slash commands (both games)

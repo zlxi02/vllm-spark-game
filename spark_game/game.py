@@ -18,10 +18,10 @@ from .tiers import RewardTier, reward_for_attempts
 
 
 MAX_QUESTIONS = 20
-REDEMPTION_LOG = Path.home() / "spark-game" / "redemptions.log"
+REDEMPTION_LOG = Path.home() / "vllm-spark-game" / "redemptions.log"
 # Append-only per-request telemetry log. Game writes one JSON line per
 # completed inference (judge or hint); stats_app tails it.
-REQUESTS_LOG = Path.home() / "spark-game" / "requests.jsonl"
+REQUESTS_LOG = Path.home() / "vllm-spark-game" / "requests.jsonl"
 
 
 class State(Enum):

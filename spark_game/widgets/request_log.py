@@ -5,7 +5,7 @@ each row labeled with the question number and showing TTFT / TPOT /
 ITL / TTLT / input-throughput / output-throughput.
 
 Data comes from `stats.RequestLogTail`, which tails the JSONL file the
-game process writes (`~/spark-game/requests.jsonl`).
+game process writes (`~/vllm-spark-game/requests.jsonl`).
 """
 
 from __future__ import annotations

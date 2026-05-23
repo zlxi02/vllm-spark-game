@@ -2,14 +2,14 @@
 
 The DGX Spark arrived on our desk in late 2025. We pointed [vLLM](https://docs.vllm.ai/) at it,
 spent a few weeks figuring out which knobs matter, and built a live in-person
-demo (the `spark-game` project this blog ships alongside) to put real load on
+demo (the `vllm-spark-game` project this blog ships alongside) to put real load on
 the box. This is a write-up of what we learned: what the Spark is good at,
 what it isn't, how to get vLLM running well, and what kind of throughput you
 can actually expect.
 
 The post has two parts. Part 1 (sections 1–3) is the general advice — read
 this if you're spinning up your own Spark. Part 2 (sections 4–5) is a concrete
-implementation walk-through using `spark-game` plus the benchmark numbers we
+implementation walk-through using `vllm-spark-game` plus the benchmark numbers we
 measured on our unit. See [README.md](README.md) for the project's day-to-day
 operational docs.
 
@@ -239,10 +239,10 @@ await self._client.chat.completions.create(
 
 ---
 
-## 4. Example implementation: `spark-game`
+## 4. Example implementation: `vllm-spark-game`
 
 To stress-test all of the above on something more interesting than `curl`, we
-built **spark-game** — a small Textual TUI that runs a live in-person
+built **vllm-spark-game** — a small Textual TUI that runs a live in-person
 20 Questions round through vLLM, with a second TUI ("spark-stats") rendering
 GPU and vLLM telemetry beside it for an audience watching the demo.
 
@@ -270,7 +270,7 @@ spotty. Source of truth: `spark_game/prompts.py` and `spark_game/details.py`.
 
 ```
 ┌───────────────────────────────┐    ┌───────────────────────────────┐
-│  spark-game (Textual TUI)     │    │  spark-stats (Textual TUI)    │
+│  vllm-spark-game (TUI)        │    │  spark-stats (Textual TUI)    │
 │   transcript + reward banner  │    │   GPU mem / KV cache / tok/s  │
 └──────────────┬────────────────┘    └──────────────┬────────────────┘
                │ OpenAI client                      │ Prometheus / NVML

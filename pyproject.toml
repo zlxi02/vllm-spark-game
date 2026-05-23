@@ -3,7 +3,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "spark-game"
+name = "vllm-spark-game"
 version = "0.2.0"
 description = "Two terminal AI games for the NVIDIA DGX Spark — 20 Questions and a Merch-Negotiation game — with live vLLM/GPU telemetry."
 readme = "README.md"
@@ -42,7 +42,7 @@ dependencies = [
 ]
 
 [project.scripts]
-spark-game = "spark_game.app:main"
+vllm-spark-game = "spark_game.app:main"
 spark-stats = "spark_game.stats_app:main"
 spark-pitch = "spark_game.pitch_app:main"
 

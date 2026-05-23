@@ -4,7 +4,7 @@ Sync at the wire level but called from Textual's async loop. NVML/psutil
 calls are sub-ms; /metrics is a localhost HTTP request via httpx.
 
 Also hosts `RequestLogTail`, which reads the JSONL request log the game
-process writes (`~/spark-game/requests.jsonl`).  The stats panel uses it
+process writes (`~/vllm-spark-game/requests.jsonl`).  The stats panel uses it
 to display the most-recent N completed requests.
 """
 
@@ -26,7 +26,7 @@ from prometheus_client.parser import text_string_to_metric_families
 # Append-only telemetry log written by the game process.  Mirrors
 # `game.REQUESTS_LOG` — duplicated here so stats_app doesn't need to
 # import from game.py.
-REQUESTS_LOG_PATH: Path = Path.home() / "spark-game" / "requests.jsonl"
+REQUESTS_LOG_PATH: Path = Path.home() / "vllm-spark-game" / "requests.jsonl"
 
 
 # ── GPU + host snapshots ──────────────────────────────────────────────────
@@ -385,7 +385,7 @@ def fmt_duration(seconds: float) -> str:
 
 
 class RequestLogTail:
-    """Tails the JSONL request log (`~/spark-game/requests.jsonl`).
+    """Tails the JSONL request log (`~/vllm-spark-game/requests.jsonl`).
 
     The game process appends one JSON line per completed inference.
     `poll()` reads any new bytes since the last call and keeps the most
