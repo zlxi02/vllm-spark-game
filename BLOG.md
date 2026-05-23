@@ -131,8 +131,8 @@ Upstream vLLM does not currently ship aarch64 wheels with sm_121-compiled
 kernels (tracking issue
 [vllm/issues/36821](https://github.com/vllm-project/vllm/issues/36821)).
 You can build from source with `TORCH_CUDA_ARCH_LIST=12.1a` but you will pay
-in time and brittleness. The path of least pain is the NVIDIA-maintained
-container line:
+in time and brittleness. The path of least pain is the
+[NVIDIA-maintained container line](https://catalog.ngc.nvidia.com/orgs/nvidia/containers/vllm):
 
 ```
 nvcr.io/nvidia/vllm:26.04-py3   # current latest as of writing
