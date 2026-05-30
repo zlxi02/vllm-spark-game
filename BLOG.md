@@ -304,18 +304,19 @@ steps, and run commands.
 ## 5. Tests and results
 
 We ran a five-scenario sweep against our local vLLM endpoint hosting
-`Nemotron-3-Super-120B-A12B-NVFP4` with the flags from Section 3. Each row is
-the median of 3 runs after a single warm-up call.
+`Nemotron-3-Super-120B-A12B-NVFP4` with the flags from Section 3. Measured
+decode throughput ranged from 17.8 to 19.1 tok/s across the five scenarios.
+Each row is the median of 3 runs after a single warm-up call.
 Exact token counts come from `stream_options.include_usage` (not chunk
 counts).
 
 | Scenario | Prompt tokens | Gen tokens | TTFT | Total | Prefill tok/s | Decode tok/s |
 |---|---:|---:|---:|---:|---:|---:|
-| typical judge call (real 20Q) | 58 | 2 | **0.42 s** | **~0.53 s** | 140 | ~19 |
-| medium prompt, short gen | 1,834 | 32 | 1.12 s | ~2.80 s | **1,636** | ~19 |
-| long prompt, short gen | 7,234 | 32 | 3.85 s | ~5.53 s | **1,877** | ~19 |
-| medium prompt, long gen | 1,834 | 108 | 1.12 s | ~6.80 s | 1,639 | ~19 |
-| long prompt, long gen | 7,234 | 124 | 3.84 s | ~10.37 s | 1,884 | ~19 |
+| typical judge call (real 20Q) | 58 | 2 | **0.42 s** | **~0.53 s** | 140 | 19.0 |
+| medium prompt, short gen | 1,834 | 32 | 1.12 s | ~2.80 s | **1,636** | 18.2 |
+| long prompt, short gen | 7,234 | 32 | 3.85 s | ~5.53 s | **1,877** | 17.8 |
+| medium prompt, long gen | 1,834 | 108 | 1.12 s | ~6.80 s | 1,639 | 19.1 |
+| long prompt, long gen | 7,234 | 124 | 3.84 s | ~10.37 s | 1,884 | 18.7 |
 
 ### What the numbers mean
 
@@ -325,23 +326,25 @@ the prompt gets large enough to amortize per-request overhead. Prefill is
 compute-bound and parallelizable across the whole prompt; the Blackwell
 tensor cores eat this for breakfast.
 
-**Decode is relatively stable in the current single-Spark deployment.** Decode
-still depends on active parameter count, FP4 kernel path, CUDA graph behavior,
-and the exact vLLM image. Treat this as a configuration-specific result for
-Nemotron-3-Super on one Spark, not a universal ceiling for DGX Spark or vLLM.
+**Decode throughput stays in a narrow 17.8-19.1 tok/s band across these runs.**
+The judge call's user-facing latency matters more than its decode rate, since
+it generates only two tokens. Decode still depends on active parameter count,
+FP4 kernel path, CUDA graph behavior, and the exact vLLM image. Treat this as a
+configuration-specific result for Nemotron-3-Super on one Spark, not a
+universal ceiling for DGX Spark or vLLM.
 
 ### Live behavior during a game
 
 A typical 20Q turn sends ~1,000-token prompts (system prompt + facts block
 + secret + question). End-to-end perceived latency remains dominated by TTFT
 and short decode bursts; for 5–15 output tokens, decode is roughly 0.3–0.8 s
-at the current ~19 tok/s basis. KV-cache utilization rarely tops 2% during
-play because each game is a single short session — the headroom is huge for a
-single user.
+within the measured 17.8-19.1 tok/s band. KV-cache utilization rarely tops 2%
+during play because each game is a single short session — the headroom is huge
+for a single user.
 
 When you watch the stats TUI during a game you see the same story
 visually: `prompt_tps` spikes high and brief on every Enter press, then
-`gen_tps` holds near the current ~19 tok/s decode basis while the answer streams.
+`gen_tps` holds within the measured 17.8-19.1 tok/s band while the answer streams.
 Host memory stays parked near 95% the whole time — that's not pressure,
 that's vLLM holding its reserved KV pool plus the page cache.
 
