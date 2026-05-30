@@ -46,10 +46,10 @@ class StreamStats:
     # stream_options={"include_usage": True}).
     prompt_tokens: int = 0
     completion_tokens: int = 0
-    # `cached_tokens` is the count of prompt tokens served from the
-    # prefix cache (requires `--enable-prefix-caching` on vLLM).  Comes
-    # from `usage.prompt_tokens_details.cached_tokens`.  Stays 0 when
-    # prefix caching is off.
+    # `cached_tokens` is the count of prompt tokens served from vLLM's
+    # automatic prefix cache.  Comes from
+    # `usage.prompt_tokens_details.cached_tokens`.  Stays 0 when cache
+    # hits are absent.
     cached_tokens: int = 0
     # Derived throughputs.
     input_tps: float | None = None       # prompt_tokens / TTFT
@@ -75,8 +75,8 @@ def _absorb_usage(stats: StreamStats, usage) -> None:
 
     Safe to call on any chunk where `usage` is None (no-op) — vLLM
     only emits usage on the final chunk when stream_options.include_usage
-    is set.  `prompt_tokens_details.cached_tokens` requires
-    --enable-prefix-caching on the server; absent that, it stays 0.
+    is set.  `prompt_tokens_details.cached_tokens` is present when vLLM
+    reports prefix-cache hits; absent that, it stays 0.
     """
     if usage is None:
         return

@@ -54,32 +54,20 @@ The apps default to a local OpenAI-compatible vLLM endpoint at
 `http://localhost:8000/v1` and the served model name `nemotron-3-super`.
 
 ```bash
-wget -O super_v3_reasoning_parser.py \
-  https://huggingface.co/nvidia/NVIDIA-Nemotron-3-Super-120B-A12B-NVFP4/raw/main/super_v3_reasoning_parser.py
-
 docker run -d --name vllm --ipc=host --restart unless-stopped \
   --gpus all -p 8000:8000 \
-  -e VLLM_NVFP4_GEMM_BACKEND=marlin \
-  -e VLLM_USE_FLASHINFER_MOE_FP4=0 \
-  -e VLLM_FLASHINFER_ALLREDUCE_BACKEND=trtllm \
   -e HF_TOKEN="$HF_TOKEN" \
   -v ~/.cache/huggingface:/root/.cache/huggingface \
-  -v "$PWD/super_v3_reasoning_parser.py:/app/super_v3_reasoning_parser.py" \
   vllm/vllm-openai:cu130-nightly \
   vllm serve nvidia/NVIDIA-Nemotron-3-Super-120B-A12B-NVFP4 \
     --served-model-name nemotron-3-super \
     --trust-remote-code \
-    --max-model-len 32768 \
+    --max-model-len 131072 \
     --gpu-memory-utilization 0.85 \
-    --enforce-eager \
     --max-num-seqs 4 \
-    --moe-backend marlin \
-    --quantization fp4 \
-    --reasoning-parser-plugin /app/super_v3_reasoning_parser.py \
-    --reasoning-parser super_v3 \
+    --reasoning-parser nemotron_v3 \
     --enable-auto-tool-choice \
-    --tool-call-parser qwen3_coder \
-    --enable-prefix-caching
+    --tool-call-parser qwen3_coder
 ```
 
 First load takes 10–15 minutes (17 safetensor shards, ~65 GB on disk).
@@ -128,12 +116,11 @@ in `spark_game/tiers.py`, and every outcome appends one audit line to
 - The Docker command uses the official vLLM OpenAI server image plus
   Spark/Nemotron-specific recipe flags. Pin and retest the image tag before
   using it for a long-running demo.
-- `--enforce-eager` is the predictable baseline on Blackwell `sm_121`.
-  Higher-throughput settings should be validated against the exact model,
-  image tag, and workload.
-- `--enable-prefix-caching` is safe to leave on for repeated long prompts, but
-  its effect depends on model architecture and vLLM version. The games do not
-  depend on prefix-cache hits for correctness.
+- CUDA graphs and automatic prefix caching are left on vLLM defaults. Override
+  them only after validating the exact model, image tag, and workload.
+- `--max-model-len 131072` matches the blog configuration; modern tool-heavy
+  prompts can exceed 20K tokens once system prompts, tool schemas, files, and
+  chat history are included.
 - Every chat completion sends `extra_body={"chat_template_kwargs":
   {"enable_thinking": False}}`. The judge needs to be fast, not
   chain-of-thought.

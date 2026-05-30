@@ -175,9 +175,8 @@ class VllmPoller:
     # Mamba/attention models, so the block grid uses an estimate from
     # live token counts instead.  We assume the operator's vLLM was
     # launched with --max-model-len matching MAX_MODEL_LEN below; for
-    # our Nemotron-Super setup this gives ~33 tokens per visualized
-    # block (32768 / 994 GPU blocks).
-    MAX_MODEL_LEN: int = 32768
+    # our Nemotron-Super setup this matches the blog command.
+    MAX_MODEL_LEN: int = 131072
 
     # Hold the in-flight estimate for this many seconds after the last
     # observed activity, then snap to 0.  This both (a) lets the eye

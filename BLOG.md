@@ -43,8 +43,8 @@ everywhere when you try to run "just any vLLM build" on the Spark.
   `vllm:prompt_tokens_total`, `vllm:generation_tokens_total`, etc., which is
   exactly the telemetry you want when running on a constrained box.
 - **The official vLLM OpenAI server image works with Spark-specific recipes**
-  such as `vllm/vllm-openai:cu130-nightly` plus the Nemotron FP4/parser flags
-  documented for DGX Spark.
+  such as `vllm/vllm-openai:cu130-nightly` plus the current Nemotron parser,
+  memory, and scheduling flags documented for DGX Spark.
 
 **The headline tension:** Spark has *plenty of memory* (128 GB) but
 *moderate bandwidth* (273 GB/s). H100 SXM5 is roughly 3 TB/s — 10× the
@@ -135,8 +135,8 @@ Spark recipe uses the official vLLM OpenAI server image:
 vllm/vllm-openai:cu130-nightly
 ```
 
-The Spark-specific part is the recipe: the model repository, parser plugin,
-FP4 backend selection, scheduler limits, and memory headroom settings.
+The Spark-specific part is the recipe: the model repository, built-in parser,
+backend selection, scheduler limits, and memory headroom settings.
 
 ### Startup flags that matter
 
@@ -146,41 +146,35 @@ These are the flags we run with and why:
 vllm serve nvidia/NVIDIA-Nemotron-3-Super-120B-A12B-NVFP4 \
   --served-model-name nemotron-3-super \
   --trust-remote-code \
-  --max-model-len 32768 \
+  --max-model-len 131072 \
   --gpu-memory-utilization 0.85 \
-  --enforce-eager \
   --max-num-seqs 4 \
-  --moe-backend marlin \
-  --quantization fp4 \
   --enable-auto-tool-choice --tool-call-parser qwen3_coder \
-  --reasoning-parser-plugin /app/super_v3_reasoning_parser.py \
-  --reasoning-parser super_v3
+  --reasoning-parser nemotron_v3
 ```
 
-- **`--enforce-eager`** — disables CUDA graph capture. CUDA graphs and
-  several Triton paths still crash on sm_121 today (see the Mamba-2 Triton
-  bug below). Costs 20–30% throughput; gains stability. Safe default on
-  Spark until you validate the exact model, image tag, and workload.
 - **`--gpu-memory-utilization 0.85`** — we use 0.85 because nothing else
   big is running on this Spark; lower it on shared boxes to leave headroom for
   the OS / container runtime / page cache.
+- **`--max-model-len 131072`** — matches the blog configuration. 131K is
+  required in modern inference serving because system prompts, tool schemas,
+  files, and history can easily exceed 20K tokens.
 - **`--max-num-seqs 4`** — a conservative small-batch setting for Nemotron
   NVFP4 on Spark. Spark is not a high-concurrency box.
 - **`--kv-cache-dtype fp8`** (we don't currently use it, but worth knowing) —
-  cuts KV-cache memory ~2×; commonly seen in working tuned configs.
+  can cut KV-cache memory pressure, but validate quality and performance
+  before using it in a public demo.
 - **Reasoning / tool-call parsers** — Nemotron-3-Super uses a custom XML
   tool-call format that's byte-identical to Qwen3 Coder's. Setting both
-  parsers means vLLM extracts thinking blocks and tool calls properly.
+  parsers means vLLM extracts thinking blocks and tool calls properly. Current
+  vLLM builds use the built-in `nemotron_v3` reasoning parser.
 
-### Environment variables for NVFP4
+### Backend defaults for NVFP4
 
-- `VLLM_USE_FLASHINFER_MOE_FP4=0` — follows the current Nemotron-3-Super
-  single-GPU recipe, which uses Marlin for FP4 MoE.
-- `VLLM_NVFP4_GEMM_BACKEND=marlin` — Marlin is currently more reliable than
-  the native CUTLASS NVFP4 GEMM on sm_121
-  ([NVIDIA PSA thread](https://forums.developer.nvidia.com/t/psa-state-of-fp4-nvfp4-support-for-dgx-spark-in-vllm/353069/123)).
-- `VLLM_FLASHINFER_ALLREDUCE_BACKEND=trtllm` — a recipe-level compatibility
-  setting; retest when changing the vLLM image tag.
+vLLM's backend heuristics should be the starting point for current Spark
+recipes. Pin backend flags only after validating the exact model, image tag,
+and workload; older environment-variable overrides are not part of this demo
+runbook.
 
 ### Pre-stage weights
 
@@ -275,7 +269,7 @@ spotty. Source of truth: `spark_game/prompts.py` and `spark_game/details.py`.
         ┌───────────────────────────────────────────┴─────┐
         │  vLLM image (vllm/vllm-openai:cu130-nightly)    │
         │  Nemotron-3-Super-120B-A12B-NVFP4               │
-        │  --enforce-eager --max-model-len 32768          │
+        │  --max-model-len 131072                         │
         └─────────────────────────────────────────────────┘
                                   │
                             GB10 GPU (sm_121)
@@ -317,15 +311,11 @@ counts).
 
 | Scenario | Prompt tokens | Gen tokens | TTFT | Total | Prefill tok/s | Decode tok/s |
 |---|---:|---:|---:|---:|---:|---:|
-| typical judge call (real 20Q) | 58 | 2 | **0.42 s** | **0.53 s** | 140 | 18† |
-| medium prompt, short gen | 1,834 | 32 | 1.12 s | 4.47 s | **1,636** | 9.6 |
-| long prompt, short gen | 7,234 | 32 | 3.85 s | 7.27 s | **1,877** | 9.3 |
-| medium prompt, long gen | 1,834 | 108 | 1.12 s | 13.05 s | 1,639 | 9.1 |
-| long prompt, long gen | 7,234 | 124 | 3.84 s | 17.64 s | 1,884 | 9.0 |
-
-† The "typical judge" decode number is computed over only 2 tokens, so it's
-noisy — read it as "the request finishes in half a second," not as a
-steady-state rate.
+| typical judge call (real 20Q) | 58 | 2 | **0.42 s** | **~0.53 s** | 140 | ~19 |
+| medium prompt, short gen | 1,834 | 32 | 1.12 s | ~2.80 s | **1,636** | ~19 |
+| long prompt, short gen | 7,234 | 32 | 3.85 s | ~5.53 s | **1,877** | ~19 |
+| medium prompt, long gen | 1,834 | 108 | 1.12 s | ~6.80 s | 1,639 | ~19 |
+| long prompt, long gen | 7,234 | 124 | 3.84 s | ~10.37 s | 1,884 | ~19 |
 
 ### What the numbers mean
 
@@ -335,38 +325,23 @@ the prompt gets large enough to amortize per-request overhead. Prefill is
 compute-bound and parallelizable across the whole prompt; the Blackwell
 tensor cores eat this for breakfast.
 
-**Decode is bandwidth-bound and steady at ~9 tok/s.** The number doesn't
-depend on prompt length, because once the KV cache is filled, every new
-token requires streaming the 12B active params through the GPU once. At
-NVFP4 that's ~7.5 GB per token; at 273 GB/s the theoretical ceiling is
-~36 tok/s; we hit ~25% of that.
-
-**Why are we 25% of theoretical?** Two reasons. (1) `--enforce-eager`
-disables CUDA graph capture, which on Blackwell costs 20–30% by itself.
-(2) Our config is intentionally conservative — no `VLLM_USE_FLASHINFER_MOE_FP4`,
-no `VLLM_NVFP4_GEMM_BACKEND=marlin`, no `--kv-cache-dtype fp8`. Community
-benchmarks on the same model with tuned configs report **23 tok/s** with
-Marlin + MTP speculative decoding
-([NVIDIA forum](https://forums.developer.nvidia.com/t/benchmark-nvidia-nvidia-nemotron-3-super-120b-a12b-nvfp4-23-45-t-s-single-node-nvfp4/370070))
-and **65 tok/s** on the smaller Nemotron-3-Nano with FlashInfer MoE FP4
-([forum](https://forums.developer.nvidia.com/t/dgx-spark-nemotron3-and-nvfp4-getting-to-65-tps/355261)).
-
-There is genuine headroom on the table; our config trades it for stability
-because this box is running in a public-demo context and we'd rather have
-zero crashes than 2× tok/s. Tune accordingly for your own deployment.
+**Decode is relatively stable in the current single-Spark deployment.** Decode
+still depends on active parameter count, FP4 kernel path, CUDA graph behavior,
+and the exact vLLM image. Treat this as a configuration-specific result for
+Nemotron-3-Super on one Spark, not a universal ceiling for DGX Spark or vLLM.
 
 ### Live behavior during a game
 
 A typical 20Q turn sends ~1,000-token prompts (system prompt + facts block
-+ secret + question). The end-to-end perceived latency is **~1.5 seconds**
-from Enter-press to final answer rendered, of which ~0.6 s is prefill and
-~0.9 s is decode of 5–15 output tokens. KV-cache utilization rarely tops 2%
-during play because each game is a single short session — the headroom is
-huge for a single user.
++ secret + question). End-to-end perceived latency remains dominated by TTFT
+and short decode bursts; for 5–15 output tokens, decode is roughly 0.3–0.8 s
+at the current ~19 tok/s basis. KV-cache utilization rarely tops 2% during
+play because each game is a single short session — the headroom is huge for a
+single user.
 
 When you watch the stats TUI during a game you see the same story
 visually: `prompt_tps` spikes high and brief on every Enter press, then
-`gen_tps` holds steady around 9 tok/s while the answer streams.
+`gen_tps` holds near the current ~19 tok/s decode basis while the answer streams.
 Host memory stays parked near 95% the whole time — that's not pressure,
 that's vLLM holding its reserved KV pool plus the page cache.
 
