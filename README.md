@@ -1,8 +1,9 @@
 # vllm-spark-game
 
-Two terminal AI games: **vLLM** runs Nemotron-Super-120B on the NVIDIA
-**DGX Spark** while players try 20 Questions or Merch Negotiation, with live
-GPU and vLLM telemetry beside the game.
+Two terminal AI games: **vLLM** runs
+Nemotron-3-Super-120B-A12B-NVFP4 on the NVIDIA **DGX Spark** while players
+try 20 Questions or Merch Negotiation, with live GPU and vLLM telemetry beside
+the game.
 
 ```
 vllm-spark-game  20 Questions          — AI picks a secret, you ask yes/no
@@ -70,9 +71,12 @@ docker run -d --name vllm --ipc=host --restart unless-stopped \
     --tool-call-parser qwen3_coder
 ```
 
-First load takes 10–15 minutes (17 safetensor shards, ~65 GB on disk).
-Verify with `curl -sS http://localhost:8000/v1/models | jq -r '.data[0].id'`;
-it should print `nemotron-3-super`.
+First load takes 10–15 minutes in our setup with the default safetensor loading
+path. If startup time matters for your deployment, evaluate vLLM's
+fastsafetensors or InstantTensor paths against the same model, image, and
+storage stack. Verify with
+`curl -sS http://localhost:8000/v1/models | jq -r '.data[0].id'`; it should
+print `nemotron-3-super`.
 
 ### Install + run
 
@@ -116,14 +120,17 @@ in `spark_game/tiers.py`, and every outcome appends one audit line to
 - The Docker command uses the official vLLM OpenAI server image plus
   Spark/Nemotron-specific recipe flags. Pin and retest the image tag before
   using it for a long-running demo.
+- The linked vLLM DGX Spark article frames measured numbers as an
+  application-oriented single-Spark evaluation, not a leaderboard submission.
+  Keep this repo focused on reproducing the local endpoint and demo workload.
 - CUDA graphs and automatic prefix caching are left on vLLM defaults. Override
   them only after validating the exact model, image tag, and workload.
 - `--max-model-len 131072` matches the blog configuration; modern tool-heavy
   prompts can exceed 20K tokens once system prompts, tool schemas, files, and
   chat history are included.
 - Every chat completion sends `extra_body={"chat_template_kwargs":
-  {"enable_thinking": False}}`. The judge needs to be fast, not
-  chain-of-thought.
+  {"enable_thinking": False}}`. The judge needs short, direct answers rather
+  than reasoning traces.
 
 ## Forking for a different demo
 

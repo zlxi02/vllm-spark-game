@@ -66,7 +66,7 @@ class VllmSnapshot:
     # `kv_total_blocks` and `kv_block_size` come straight from
     # `vllm:cache_config_info`.  `kv_used_blocks` is derived from
     # `kv_cache_usage_perc` × total — but for hybrid Mamba/attention
-    # models like Nemotron-Super, that metric is effectively flat per
+    # models like Nemotron-3-Super, that metric is effectively flat per
     # request (vLLM's attention layers don't grow their block holdings
     # during decode).  So we *also* compute an estimated live block
     # count from the per-token counters; that's what the grid renders.
@@ -175,7 +175,7 @@ class VllmPoller:
     # Mamba/attention models, so the block grid uses an estimate from
     # live token counts instead.  We assume the operator's vLLM was
     # launched with --max-model-len matching MAX_MODEL_LEN below; for
-    # our Nemotron-Super setup this matches the blog command.
+    # our Nemotron-3-Super setup this matches the blog command.
     MAX_MODEL_LEN: int = 131072
 
     # Hold the in-flight estimate for this many seconds after the last

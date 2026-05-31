@@ -368,7 +368,7 @@ def hint_user_prompt(target: str, category: str = "") -> str:
 # them merch. Uses two prompts:
 #   * PITCH_JUDGE_SYSTEM_PROMPT  — conversational persona (per turn)
 #   * PITCH_VERDICT_SYSTEM_PROMPT — final tier-assignment (one shot)
-# The judge is the same Nemotron-Super; we just swap personas.
+# The judge is the same Nemotron-3-Super; we just swap personas.
 
 PITCH_JUDGE_SYSTEM_PROMPT = (
     "You are the keeper of the merch table at a tech-company office "

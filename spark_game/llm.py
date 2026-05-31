@@ -6,8 +6,9 @@
 - Produces hints (one-shot, slightly warmer temp) for the /hint command.
 
 We pass `chat_template_kwargs={"enable_thinking": False}` via `extra_body`
-so Nemotron skips its CoT scaffolding and replies directly. Judging is
-short (one to a few tokens), so thinking adds latency without value.
+so Nemotron skips reasoning scaffolding and replies directly. Judging is
+short (one to a few tokens), so extra reasoning output adds latency without
+value.
 """
 
 from __future__ import annotations
